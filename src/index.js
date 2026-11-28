@@ -4,6 +4,7 @@ const path = require("path");
 const fs = require("fs");
 const { REST, Routes, Client, Collection, GatewayIntentBits } = require("discord.js");
 const { Player } = require("discord-player");
+const { DefaultExtractors } = require("@discord-player/extractor");
 const Logger = require("./utils/logger");
 require("./utils/slowBufferCompat");
 
@@ -47,9 +48,9 @@ function createClient() {
         },
     });
 
-    // Load extractors using the discord-player v6 API
+    // Load the bundled extractors using the discord-player v7 API
     player.extractors
-        .loadDefault()
+        .loadMulti(DefaultExtractors)
         .then((result) => {
             if (!result?.success) {
                 const message = result?.error?.message || "Unknown error";
@@ -204,6 +205,17 @@ const config = {
     },
 };
 
+const validateConfig = () => {
+    const required = ["DISCORD_TOKEN", "CLIENTID", "MONGODB_URL"];
+    const missing = required.filter((name) => !process.env[name]?.trim());
+
+    if (missing.length > 0) {
+        throw new Error(
+            `Missing required environment variable(s): ${missing.join(", ")}. Copy .env.example to .env and set these values.`,
+        );
+    }
+};
+
 // Connect to MongoDB
 const connectToMongoDB = async () => {
     Logger.log("DATABASE", "Connecting to MongoDB...");
@@ -299,6 +311,8 @@ async function loadCommandPermissions(client) {
 // Initialize the bot
 const initializeBot = async () => {
     try {
+        validateConfig();
+
         // Startup banner
         console.log("\n");
         Logger.startupBox("🚀 Project Kiyo Discord Bot");
