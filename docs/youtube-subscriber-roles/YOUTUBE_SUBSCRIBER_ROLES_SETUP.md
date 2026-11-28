@@ -118,6 +118,8 @@ This will:
 
 ### OAuth2 Flow
 
+The authorization request asks for the Discord `identify` scope to confirm the authorizing user and the `connections` scope to read linked accounts. These scopes are required for verification.
+
 1. User runs `/get_yt_sub_role`
 2. Bot generates OAuth2 authorization URL
 3. User clicks the authorization link

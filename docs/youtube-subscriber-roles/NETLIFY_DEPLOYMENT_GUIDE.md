@@ -8,7 +8,7 @@ This guide will help you deploy the OAuth2 callback service to Netlify, making i
 -   **Global CDN** for fast access worldwide
 -   **Automatic HTTPS** for secure OAuth2 flows
 -   **Serverless functions** that scale automatically
--   **Easy deployment** with simple drag-and-drop or CLI
+-   **Easy deployment** with Netlify CLI or Git integration
 
 ## 📋 Prerequisites
 
@@ -18,66 +18,30 @@ This guide will help you deploy the OAuth2 callback service to Netlify, making i
 
 ## 🚀 Deployment Options
 
-### Option 1: Quick Deploy (Drag & Drop)
+### Option 1: Netlify CLI
 
-1. **Prepare the files**:
+From the repository root in PowerShell:
 
-    - Navigate to the `netlify-oauth` folder in your project
-    - Zip the entire folder contents (not the folder itself)
+```powershell
+cd deployments\netlify-oauth
+npm ci
+npx netlify login
+npx netlify init
+npx netlify deploy
+```
 
-2. **Deploy to Netlify**:
+Verify the draft deploy and configuration, then publish with `npx netlify deploy --prod`.
 
-    - Go to [netlify.com](https://netlify.com) and login
-    - Click "Add new site" → "Deploy manually"
-    - Drag and drop the zip file or select it
-    - Wait for deployment to complete
+### Option 2: Git integration
 
-3. **Get your URL**:
-    - After deployment, you'll get a URL like: `https://amazing-site-name.netlify.app`
-    - You can customize this in Site settings → Domain management
+Connect this repository to Netlify and set:
 
-### Option 2: CLI Deploy (Recommended)
+-   **Base directory:** `deployments/netlify-oauth`
+-   **Build command:** `npm run build`
+-   **Publish directory:** `public`
+-   **Functions directory:** `netlify/functions`
 
-1. **Install Netlify CLI**:
-
-    ```bash
-    npm install -g netlify-cli
-    ```
-
-2. **Navigate to the OAuth folder**:
-
-    ```bash
-    cd netlify-oauth
-    ```
-
-3. **Run the deployment script**:
-
-    ```bash
-    ./deploy.sh
-    ```
-
-    Or manually:
-
-    ```bash
-    netlify login
-    npm install
-    netlify deploy --prod
-    ```
-
-### Option 3: Git Integration
-
-1. **Push to GitHub**:
-
-    - Create a new repository with just the `netlify-oauth` folder contents
-    - Push to GitHub
-
-2. **Connect to Netlify**:
-    - In Netlify dashboard, click "Add new site" → "Import from Git"
-    - Connect your GitHub repository
-    - Set build settings:
-        - Build command: `npm run build`
-        - Publish directory: `public`
-        - Functions directory: `netlify/functions`
+Do not use a manual drag-and-drop deploy; the Netlify Functions must be built and deployed with the site.
 
 ## ⚙️ Configuration
 
@@ -90,9 +54,16 @@ DISCORD_CLIENT_ID=your_discord_client_id_here
 DISCORD_CLIENT_SECRET=your_discord_client_secret_here
 DISCORD_REDIRECT_URI=https://your-netlify-site.netlify.app/callback
 MONGODB_URL=your_mongodb_connection_string_here
+OAUTH_STATE_SECRET=the_same_random_secret_used_by_the_bot
 ```
 
-**Important**: The `DISCORD_REDIRECT_URI` must match your Netlify site URL exactly!
+Set these in Netlify's environment variable settings, not in source control. The redirect URI must match the Discord Developer Portal and bot `.env` exactly. Never add `DISCORD_TOKEN` to Netlify; the callback does not need the bot token.
+
+Generate a secret locally, then set the same value in Netlify and the bot's `.env`:
+
+```powershell
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
 
 ### 2. Update Discord Application
 
@@ -112,10 +83,25 @@ DISCORD_CLIENT_ID=your_discord_client_id_here
 DISCORD_CLIENT_SECRET=your_discord_client_secret_here
 DISCORD_REDIRECT_URI=https://your-netlify-site.netlify.app/callback
 USE_LOCAL_OAUTH=false
+OAUTH_STATE_SECRET=the_same_random_secret_used_by_netlify
 
 # YouTube API
 YOUTUBE_API_KEY=your_youtube_api_key_here
 ```
+
+The bot also needs its normal `DISCORD_TOKEN`, `CLIENTID`, and `MONGODB_URL` settings. Keep `CLIENTID` and `DISCORD_CLIENT_ID` set to the same Discord application's client ID.
+
+### Existing MongoDB deployments
+
+The callback stores one temporary token per user and guild, matching the bot's schema. The default MongoDB collection name for this model is `tempoauth2`. If it was created by the older Netlify callback, inspect its indexes, then remove the old unique `userId_1` index and create the compound index below before deploying:
+
+```javascript
+db.tempoauth2.getIndexes();
+db.tempoauth2.dropIndex("userId_1");
+db.tempoauth2.createIndex({ userId: 1, guildId: 1 }, { unique: true });
+```
+
+If your app uses a custom collection name, use that collection instead. Do not drop the collection or its TTL index.
 
 ## 🧪 Testing Your Deployment
 
@@ -142,9 +128,9 @@ You should see a beautiful landing page with service information.
 
 ### 3. Test OAuth2 Flow
 
-1. Start your Discord bot
+1. Start the bot with its Netlify callback URL and matching state secret
 2. Run `/test_yt_setup` to verify configuration
-3. Try `/get_yt_sub_role` to test the complete OAuth2 flow
+3. Try `/get_yt_sub_role` in a test server and confirm the same user and guild finish verification
 
 ## 🔧 Troubleshooting
 
@@ -168,7 +154,7 @@ You should see a beautiful landing page with service information.
 
     ```
     ❌ Problem: MongoDB connection string incorrect or network blocked
-    ✅ Solution: Verify connection string and allow all IPs (0.0.0.0/0) in MongoDB Atlas
+    ✅ Solution: Verify the connection string and configure MongoDB network access for your Netlify deployment. Avoid broad IP allowlists unless your hosting plan requires them and you understand the exposure.
     ```
 
 4. **Function timeout**:
@@ -231,13 +217,14 @@ The callback pages use modern glassmorphism design. To customize:
 
 ## 🔒 Security Best Practices
 
-### Already Implemented
+### Implemented by the callback
 
--   ✅ **HTTPS only**: Netlify provides automatic HTTPS
--   ✅ **CORS headers**: Proper cross-origin handling
--   ✅ **Input validation**: All parameters validated
+-   ✅ **Signed OAuth state**: HMAC signature, expiry, user, and guild are checked before exchanging the code
+-   ✅ **Account binding**: The Discord account returned by OAuth must match the user in the signed state
+-   ✅ **HTML escaping**: Provider errors and connection names are escaped before rendering
 -   ✅ **Token expiration**: 1-hour auto-cleanup
--   ✅ **Error handling**: No sensitive data in error messages
+-   ✅ **Guild-scoped storage**: Temporary tokens are stored by user and guild
+-   ✅ **Error handling**: Callback responses avoid exposing credentials
 
 ### Additional Recommendations
 
@@ -284,4 +271,4 @@ If you encounter issues:
 3. Test each component individually
 4. Verify all environment variables are set correctly
 
-The OAuth2 callback service is now production-ready and globally accessible! 🎊
+After following the configuration and migration steps above, test the full flow in a private test server before enabling it for users.

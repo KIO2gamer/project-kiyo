@@ -2,6 +2,9 @@
   functions = "netlify/functions"
   publish = "public"
 
+[build.environment]
+  NODE_VERSION = "22"
+
 [functions]
   node_bundler = "esbuild"
 
@@ -16,4 +19,4 @@
   status = 200
 
 [context.production.environment]
-  NODE_ENV = "development"
+  NODE_ENV = "production"

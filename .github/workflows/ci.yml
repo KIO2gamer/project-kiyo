@@ -28,6 +28,7 @@ jobs:
                         - 'src/**'
                         - 'package.json'
                         - 'eslint.config.js'
+                        - 'deployments/netlify-oauth/**'
                         - '.github/workflows/**'
 
     lint:
@@ -93,3 +94,29 @@ jobs:
               run: npm test
               env:
                   NODE_ENV: test
+
+    netlify-oauth-test:
+        name: Netlify OAuth tests
+        runs-on: ubuntu-latest
+        needs: changes
+        if: needs.changes.outputs.backend == 'true'
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v4
+
+            - name: Setup Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: 22
+                  cache: npm
+                  cache-dependency-path: deployments/netlify-oauth/package-lock.json
+
+            - name: Install Netlify dependencies
+              working-directory: deployments/netlify-oauth
+              run: npm ci
+
+            - name: Run Netlify OAuth tests
+              working-directory: deployments/netlify-oauth
+              run: npm test

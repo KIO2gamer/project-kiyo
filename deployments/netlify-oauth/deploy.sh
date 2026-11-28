@@ -1,42 +1,15 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
 
-echo "🚀 Deploying Discord OAuth2 Callback Service to Netlify"
-echo "=================================================="
+cd "$(dirname "$0")"
 
-# Check if netlify CLI is installed
-if ! command -v netlify &> /dev/null; then
-    echo "❌ Netlify CLI not found. Installing..."
-    npm install -g netlify-cli
+echo "Installing Netlify OAuth dependencies..."
+npm ci
+
+if ! npx netlify status >/dev/null 2>&1; then
+    echo "Log in to Netlify to continue."
+    npx netlify login
 fi
 
-# Check if user is logged in
-if ! netlify status &> /dev/null; then
-    echo "🔐 Please login to Netlify..."
-    netlify login
-fi
-
-# Install dependencies
-echo "📦 Installing dependencies..."
-npm install
-
-# Deploy to production
-echo "🚀 Deploying to production..."
-netlify deploy --prod --dir=. --functions=netlify/functions
-
-echo ""
-echo "✅ Deployment complete!"
-echo ""
-echo "📋 Next steps:"
-echo "1. Copy your Netlify URL from the output above"
-echo "2. Update your Discord application redirect URI to: https://your-site.netlify.app/callback"
-echo "3. Set environment variables in Netlify dashboard:"
-echo "   - DISCORD_CLIENT_ID"
-echo "   - DISCORD_CLIENT_SECRET" 
-echo "   - DISCORD_REDIRECT_URI"
-echo "   - MONGODB_URL"
-echo "4. Update your bot's .env file with the new DISCORD_REDIRECT_URI"
-echo ""
-echo "🔗 Useful links:"
-echo "   - Netlify Dashboard: https://app.netlify.com"
-echo "   - Discord Developer Portal: https://discord.com/developers/applications"
-echo ""
+echo "Deploying the configured public directory and functions to production..."
+npx netlify deploy --prod --dir=public --functions=netlify/functions

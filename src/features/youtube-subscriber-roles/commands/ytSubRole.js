@@ -76,7 +76,7 @@ module.exports = {
             }
 
             // Create OAuth2 authorization URL
-            const scopes = ["connections"];
+            const scopes = ["identify", "connections"];
             const state = this.createStateToken({ userId, guildId });
             const authUrl = `https://discord.com/api/oauth2/authorize?client_id=${clientId}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${scopes.join("%20")}&state=${state}`;
 

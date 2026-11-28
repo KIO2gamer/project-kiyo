@@ -1,4 +1,5 @@
 const axios = require("axios");
+const crypto = require("crypto");
 const mongoose = require("mongoose");
 
 // MongoDB connection
@@ -24,7 +25,10 @@ const TempOAuth2Schema = new mongoose.Schema({
     userId: {
         type: String,
         required: true,
-        unique: true,
+    },
+    guildId: {
+        type: String,
+        required: true,
     },
     accessToken: {
         type: String,
@@ -43,6 +47,7 @@ const TempOAuth2Schema = new mongoose.Schema({
         expires: 3600, // Auto-delete after 1 hour
     },
 });
+TempOAuth2Schema.index({ userId: 1, guildId: 1 }, { unique: true });
 
 const TempOAuth2Storage =
     mongoose.models.TempOAuth2 || mongoose.model("TempOAuth2", TempOAuth2Schema);
@@ -81,7 +86,7 @@ exports.handler = async (event) => {
             headers,
             body: generateErrorPage(
                 "Authorization Error",
-                `There was an error during authorization: ${error}`,
+                `There was an error during authorization: ${escapeHtml(error)}`,
             ),
         };
     }
@@ -97,7 +102,33 @@ exports.handler = async (event) => {
         };
     }
 
+    const stateSecret = process.env.OAUTH_STATE_SECRET || process.env.DISCORD_CLIENT_SECRET;
+    const statePayload = verifyState(state, stateSecret);
+    if (!statePayload) {
+        return {
+            statusCode: 400,
+            headers,
+            body: generateErrorPage(
+                "Invalid Request",
+                "The authorization state is invalid or expired. Please start again from Discord.",
+            ),
+        };
+    }
+
     try {
+        const requiredEnvironment = [
+            "DISCORD_CLIENT_ID",
+            "DISCORD_CLIENT_SECRET",
+            "DISCORD_REDIRECT_URI",
+            "MONGODB_URL",
+        ];
+        const missingEnvironment = requiredEnvironment.filter((name) => !process.env[name]?.trim());
+        if (missingEnvironment.length > 0) {
+            throw new Error(
+                `Missing required environment variable(s): ${missingEnvironment.join(", ")}`,
+            );
+        }
+
         // Connect to database
         await connectToDatabase();
 
@@ -128,6 +159,16 @@ exports.handler = async (event) => {
         });
 
         const userId = userResponse.data.id;
+        if (userId !== statePayload.userId) {
+            return {
+                statusCode: 400,
+                headers,
+                body: generateErrorPage(
+                    "Authorization Error",
+                    "The Discord account does not match the account that started authorization. Please try again.",
+                ),
+            };
+        }
 
         // Get user's connections
         const connectionsResponse = await axios.get(
@@ -139,15 +180,16 @@ exports.handler = async (event) => {
             },
         );
 
-        const connections = connectionsResponse.data;
+        const connections = Array.isArray(connectionsResponse.data) ? connectionsResponse.data : [];
         const youtubeConnection = connections.find((conn) => conn.type === "youtube");
 
         // Store the access token temporarily
         const expiresAt = new Date(Date.now() + expires_in * 1000);
         await TempOAuth2Storage.findOneAndUpdate(
-            { userId },
+            { userId, guildId: statePayload.guildId },
             {
                 userId,
+                guildId: statePayload.guildId,
                 accessToken: access_token,
                 refreshToken: refresh_token,
                 expiresAt,
@@ -161,7 +203,7 @@ exports.handler = async (event) => {
                 headers,
                 body: generateSuccessPage(
                     "Authorization Successful!",
-                    `YouTube channel found: <strong>${youtubeConnection.name}</strong>`,
+                    `YouTube channel found: <strong>${escapeHtml(youtubeConnection.name)}</strong>`,
                     'You can now close this window and click "I\'ve Already Authorized" in Discord to complete the verification process.',
                 ),
             };
@@ -188,6 +230,64 @@ exports.handler = async (event) => {
         };
     }
 };
+
+function verifyState(state, secret, now = Date.now()) {
+    try {
+        if (typeof state !== "string" || typeof secret !== "string" || !secret) return null;
+
+        const parts = state.split(".");
+        if (
+            parts.length !== 2 ||
+            !/^[A-Za-z0-9_-]+$/.test(parts[0]) ||
+            !/^[A-Za-z0-9_-]+$/.test(parts[1])
+        ) {
+            return null;
+        }
+
+        const [payloadB64, signature] = parts;
+        const expectedSignature = crypto.createHmac("sha256", secret).update(payloadB64).digest();
+        const actualSignature = Buffer.from(signature, "base64url");
+        if (
+            actualSignature.length !== expectedSignature.length ||
+            !crypto.timingSafeEqual(actualSignature, expectedSignature)
+        ) {
+            return null;
+        }
+
+        const payload = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+        if (
+            typeof payload.userId !== "string" ||
+            !payload.userId ||
+            typeof payload.guildId !== "string" ||
+            !payload.guildId ||
+            !Number.isSafeInteger(payload.iat) ||
+            payload.iat > now + 60_000 ||
+            now - payload.iat > 15 * 60 * 1000
+        ) {
+            return null;
+        }
+
+        return payload;
+    } catch {
+        return null;
+    }
+}
+
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, (character) => {
+        const entities = {
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;",
+        };
+        return entities[character];
+    });
+}
+
+exports.verifyState = verifyState;
+exports.escapeHtml = escapeHtml;
 
 function generateSuccessPage(title, message, instructions) {
     return `

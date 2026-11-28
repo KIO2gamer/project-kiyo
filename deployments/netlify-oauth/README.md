@@ -6,32 +6,28 @@ This is a Netlify-hosted service that handles Discord OAuth2 callbacks for the Y
 
 ### Option 1: Deploy via Netlify CLI
 
-1. **Install Netlify CLI**:
+From the repository root in PowerShell:
 
-    ```bash
-    npm install -g netlify-cli
-    ```
+```powershell
+cd deployments\netlify-oauth
+npm ci
+npx netlify login
+npx netlify init
+npx netlify deploy
+```
 
-2. **Login to Netlify**:
+Verify the draft deploy and configuration, then publish with `npx netlify deploy --prod`. The checked-in `netlify.toml` configures the publish and functions directories. Do not use manual drag-and-drop deployment because it does not build the functions.
 
-    ```bash
-    netlify login
-    ```
+### Option 2: Git integration
 
-3. **Deploy from this directory**:
-    ```bash
-    cd netlify-oauth
-    netlify deploy --prod
-    ```
+Connect this repository to Netlify and set:
 
-### Option 2: Deploy via Netlify Dashboard
+-   **Base directory:** `deployments/netlify-oauth`
+-   **Build command:** `npm run build`
+-   **Publish directory:** `public`
+-   **Functions directory:** `netlify/functions`
 
-1. **Create a new site** on [Netlify](https://netlify.com)
-2. **Connect to Git** or **drag and drop** the `netlify-oauth` folder
-3. **Set build settings**:
-    - Build command: `npm run build`
-    - Publish directory: `public`
-    - Functions directory: `netlify/functions`
+Do not use manual drag-and-drop deployment; the Netlify Functions must be built and deployed with the site.
 
 ## 🔧 Environment Variables
 
@@ -42,7 +38,10 @@ DISCORD_CLIENT_ID=your_discord_client_id_here
 DISCORD_CLIENT_SECRET=your_discord_client_secret_here
 DISCORD_REDIRECT_URI=https://your-netlify-site.netlify.app/callback
 MONGODB_URL=your_mongodb_connection_string_here
+OAUTH_STATE_SECRET=the_same_random_secret_used_by_the_bot
 ```
+
+Set these in Netlify's environment variable settings. Do not put `DISCORD_TOKEN` in Netlify. The bot itself needs `DISCORD_TOKEN`, `CLIENTID`, `MONGODB_URL`, `YOUTUBE_API_KEY`, and the OAuth variables, with `USE_LOCAL_OAUTH=false`. `CLIENTID` and `DISCORD_CLIENT_ID` should refer to the same Discord application.
 
 ## 📋 Setup Steps
 
@@ -76,6 +75,18 @@ In your Netlify site dashboard:
 1. Go to **Site settings** → **Environment variables**
 2. Add all the required environment variables listed above
 
+### 6. Migrate existing token storage indexes
+
+The callback stores tokens by user and guild. The default MongoDB collection name for this model is `tempoauth2`. For a database used by the previous callback version, inspect its indexes, remove the old unique `userId_1` index, and add the compound index before deploying:
+
+```javascript
+db.tempoauth2.getIndexes();
+db.tempoauth2.dropIndex("userId_1");
+db.tempoauth2.createIndex({ userId: 1, guildId: 1 }, { unique: true });
+```
+
+If your app uses a custom collection name, use that collection instead. Do not drop the collection or its TTL index.
+
 ## 🔗 Endpoints
 
 -   `GET /` - Service information page
@@ -87,16 +98,19 @@ In your Netlify site dashboard:
 To test locally:
 
 ```bash
-cd netlify-oauth
-npm install
-netlify dev
+cd deployments/netlify-oauth
+npm ci
+npm run dev
 ```
 
 This will start a local development server at `http://localhost:8888`
 
 ## 🔒 Security Features
 
--   **CORS enabled** for cross-origin requests
+-   **Signed OAuth state** with HMAC verification and expiry
+-   **Discord account binding** to the user who started authorization
+-   **Guild-scoped token storage**
+-   **HTML escaping** for provider-controlled values rendered in callback pages
 -   **Temporary token storage** (auto-expires after 1 hour)
 -   **Error handling** for all OAuth2 flow scenarios
 -   **Input validation** for all parameters
@@ -143,7 +157,7 @@ This will start a local development server at `http://localhost:8888`
 3. **"MongoDB connection failed"**
 
     - Verify MongoDB connection string is correct
-    - Ensure MongoDB allows connections from Netlify IPs (0.0.0.0/0)
+    - Configure MongoDB network access for Netlify; avoid broad IP allowlists unless your hosting plan requires them and you understand the exposure
 
 4. **Function timeout**
     - Netlify functions have a 10-second timeout on free tier
