@@ -9,9 +9,11 @@
         "dev": "nodemon --ignore 'logs/*' src/index.js",
         "dev:trace": "node --trace-warnings --trace-uncaught src/index.js",
         "dev:debug": "node --inspect=9229 --trace-warnings src/index.js",
-        "lint": "eslint . --fix",
+        "lint": "eslint .",
+        "lint:fix": "eslint . --fix",
         "format": "prettier --write .",
-        "test": "echo \"No tests specified yet\" && exit 0",
+        "test": "node --test",
+        "verify:cooldowns": "node verify_cooldowns.js",
         "update": "npm update && npm audit fix",
         "cleanup": "rm -rf logs/*",
         "prepare": "husky"

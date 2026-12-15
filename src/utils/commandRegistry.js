@@ -18,7 +18,15 @@ class CommandRegistry {
      * @param {string} subCategory - Optional subcategory name
      */
     register(command, category, subCategory = null) {
+        if (!command?.data?.name || typeof command.execute !== "function") {
+            throw new Error("A command must provide data.name and an execute function");
+        }
+
         const commandName = command.data.name;
+
+        if (this.commands.has(commandName)) {
+            throw new Error(`Duplicate command name: ${commandName}`);
+        }
 
         // Register main command
         this.commands.set(commandName, command);
@@ -42,6 +50,9 @@ class CommandRegistry {
         // Register aliases
         if (command.aliases && Array.isArray(command.aliases)) {
             command.aliases.forEach((alias) => {
+                if (this.commands.has(alias) || this.aliases.has(alias)) {
+                    throw new Error(`Duplicate command alias: ${alias}`);
+                }
                 this.aliases.set(alias, commandName);
             });
         }
@@ -55,6 +66,29 @@ class CommandRegistry {
         });
 
         command.category = category;
+        return this;
+    }
+
+    /**
+     * Atomically replace all registered commands after validating the new set.
+     * @param {Array<{data: Object, execute: Function}>} commands - Commands to register
+     * @returns {CommandRegistry}
+     */
+    replace(commands) {
+        if (!Array.isArray(commands)) {
+            throw new TypeError("Commands must be provided as an array");
+        }
+
+        const replacement = new CommandRegistry();
+        for (const entry of commands) {
+            replacement.register(entry.command || entry, entry.category, entry.subCategory);
+        }
+
+        this.commands = replacement.commands;
+        this.categories = replacement.categories;
+        this.subCategories = replacement.subCategories;
+        this.aliases = replacement.aliases;
+        this.commandStats = replacement.commandStats;
         return this;
     }
 

@@ -1,7 +1,5 @@
 require("dotenv").config();
-const mongoose = require("mongoose");
 const path = require("path");
-const fs = require("fs");
 const { REST, Routes, Client, Collection, GatewayIntentBits } = require("discord.js");
 const { Player } = require("discord-player");
 const Logger = require("./utils/logger");
@@ -15,6 +13,12 @@ const CommandRegistry = require("./utils/commandRegistry");
 const CommandExecutor = require("./utils/commandExecutor");
 const CommandMonitor = require("./utils/commandMonitor");
 const CommandCache = require("./utils/commandCache");
+const { loadConfig } = require("./app/config");
+const { connectDatabase, closeDatabase } = require("./infrastructure/database/connect");
+const loadEventHandlers = require("./discord/events/loader");
+const loadCommandModules = require("./discord/commands/loader");
+
+const config = loadConfig();
 
 // Client-related functions
 /**
@@ -69,88 +73,7 @@ function createClient() {
  * @param {string} commandsPath Path to the commands directory
  */
 function loadCommands(client, commandsPath) {
-    Logger.log("COMMANDS", "Loading commands...");
-
-    if (!fs.existsSync(commandsPath)) {
-        Logger.warn(`Commands directory not found: ${commandsPath}`);
-        return;
-    }
-
-    const commandFolders = fs.readdirSync(commandsPath);
-    let commandCount = 0;
-    const emptyFolders = [];
-
-    for (const folder of commandFolders) {
-        const folderPath = path.join(commandsPath, folder);
-
-        // Skip if not a directory
-        if (!fs.statSync(folderPath).isDirectory()) continue;
-
-        // Load category metadata from _category.json
-        const categoryConfigPath = path.join(folderPath, "_category.json");
-        if (fs.existsSync(categoryConfigPath)) {
-            try {
-                const rawConfig = fs.readFileSync(categoryConfigPath, "utf8");
-                const categoryConfig = JSON.parse(rawConfig);
-                client.categories.set(folder.toLowerCase(), categoryConfig);
-            } catch (error) {
-                Logger.error(`Failed to load category config for ${folder}: ${error.message}`);
-            }
-        }
-
-        const commandFiles = fs.readdirSync(folderPath).filter((file) => file.endsWith(".js"));
-
-        // Handle empty folders gracefully
-        if (commandFiles.length === 0) {
-            emptyFolders.push(folder);
-            Logger.warn(`Empty command folder detected: ${folder}`);
-            continue;
-        }
-
-        let folderCommandCount = 0;
-        for (const file of commandFiles) {
-            const filePath = path.join(folderPath, file);
-
-            try {
-                const command = require(filePath);
-
-                // Allow opt-out of registration for helper-only command modules
-                if (command.disabled === true) {
-                    continue;
-                }
-
-                if ("data" in command && "execute" in command) {
-                    // Store the category information for the help command
-                    command.category = folder.toLowerCase();
-                    command.filePath = filePath;
-
-                    // Register with both old and new systems
-                    client.commands.set(command.data.name, command);
-                    client.commandRegistry.register(command, folder.toLowerCase());
-
-                    commandCount++;
-                    folderCommandCount++;
-                } else {
-                    Logger.warn(
-                        `Command at ${filePath} is missing required "data" or "execute" property`,
-                    );
-                }
-            } catch (error) {
-                Logger.error(`Failed to load command ${filePath}: ${error.message}`);
-            }
-        }
-    }
-
-    // Report empty folders if any
-    if (emptyFolders.length > 0) {
-        Logger.warn(
-            `Found ${emptyFolders.length} empty command folders: ${emptyFolders.join(", ")}`,
-        );
-    }
-
-    Logger.success(
-        `Loaded ${commandCount} commands from ${commandFolders.length - emptyFolders.length} active categories`,
-    );
+    return loadCommandModules(client, commandsPath);
 }
 
 /**
@@ -159,78 +82,24 @@ function loadCommands(client, commandsPath) {
  * @param {string} eventsPath Path to the events directory
  */
 function loadEvents(client, eventsPath) {
-    Logger.log("EVENTS", "Loading events...");
-
-    if (!fs.existsSync(eventsPath)) {
-        Logger.warn(`Events directory not found: ${eventsPath}`);
-        return;
-    }
-
-    const eventFiles = fs.readdirSync(eventsPath).filter((file) => file.endsWith(".js"));
-    let eventCount = 0;
-
-    for (const file of eventFiles) {
-        const filePath = path.join(eventsPath, file);
-        const event = require(filePath);
-
-        if (event.once) {
-            client.once(event.name, (...args) => event.execute(...args));
-        } else {
-            client.on(event.name, (...args) => event.execute(...args));
-        }
-        eventCount++;
-    }
-
-    Logger.success(`Loaded ${eventCount} events`);
+    return loadEventHandlers(client, eventsPath);
 }
-
-// Bot configuration
-const config = {
-    // Discord config
-    token: process.env.DISCORD_TOKEN,
-    clientId: process.env.CLIENTID,
-    guildIds: process.env.GUILDID ? process.env.GUILDID.split(",") : [],
-
-    // Database config
-    mongoUri: process.env.MONGODB_URL,
-
-    // Simple presence configuration
-    presence: {
-        activity: {
-            name: "with Discord.js",
-            type: "Playing",
-        },
-        status: "online",
-    },
-};
-
-// Connect to MongoDB
-const connectToMongoDB = async () => {
-    Logger.log("DATABASE", "Connecting to MongoDB...");
-    try {
-        await mongoose.connect(config.mongoUri);
-        Logger.success("Connected to MongoDB");
-    } catch (error) {
-        Logger.error(`MongoDB connection failed: ${error.message}`);
-        process.exit(1);
-    }
-};
 
 // Deploy commands to Discord API
 const deployCommands = async (client) => {
     Logger.log("DEPLOY", "Deploying commands...");
     const commands = client.commandRegistry.toJSON();
 
-    const rest = new REST({ version: "10" }).setToken(config.token);
+    const rest = new REST({ version: "10" }).setToken(config.discord.token);
     try {
-        await rest.put(Routes.applicationCommands(config.clientId), {
+        await rest.put(Routes.applicationCommands(config.discord.clientId), {
             body: [],
         });
 
-        for (const guildId of config.guildIds) {
+        for (const guildId of config.discord.guildIds) {
             try {
                 const result = await rest.put(
-                    Routes.applicationGuildCommands(config.clientId, guildId),
+                    Routes.applicationGuildCommands(config.discord.clientId, guildId),
                     { body: commands },
                 );
                 Logger.success(
@@ -260,7 +129,7 @@ const setupGracefulShutdown = (client) => {
             await client.oauth2Handler.stop();
         }
 
-        await mongoose.connection.close();
+        await closeDatabase();
         client.destroy();
         process.exit(0);
     });
@@ -309,7 +178,7 @@ const initializeBot = async () => {
             {
                 "Node Version": process.version,
                 "Discord.js": require("discord.js").version,
-                Environment: process.env.NODE_ENV || "production",
+                Environment: config.environment,
                 Platform: process.platform,
                 PID: process.pid,
             },
@@ -326,18 +195,18 @@ const initializeBot = async () => {
 
         // Connect to database
         Logger.log("DATABASE", "→ Connecting to MongoDB...", "info");
-        await connectToMongoDB();
+        await connectDatabase(config.database.mongoUri);
 
         // Start OAuth2 callback server if configured for local development
         Logger.log("BOT", "→ Checking OAuth2 configuration...", "info");
         if (
-            process.env.DISCORD_CLIENT_ID &&
-            process.env.DISCORD_CLIENT_SECRET &&
-            process.env.DISCORD_REDIRECT_URI &&
-            process.env.USE_LOCAL_OAUTH === "true"
+            config.oauth.clientId &&
+            config.oauth.clientSecret &&
+            config.oauth.redirectUri &&
+            config.oauth.useLocal
         ) {
             const oauth2Handler = new OAuth2Handler();
-            const port = process.env.OAUTH2_PORT || 3000;
+            const port = config.oauth.port;
             try {
                 await oauth2Handler.start(port);
                 Logger.success(`✓ OAuth2 callback server started on port ${port}`);
@@ -348,9 +217,7 @@ const initializeBot = async () => {
                 Logger.warn(`✗ Failed to start OAuth2 server: ${error.message}`);
             }
         } else if (
-            process.env.DISCORD_CLIENT_ID &&
-            process.env.DISCORD_CLIENT_SECRET &&
-            process.env.DISCORD_REDIRECT_URI
+            config.oauth.clientId && config.oauth.clientSecret && config.oauth.redirectUri
         ) {
             Logger.success("✓ OAuth2 configured for external callback service (Netlify)");
         } else {
@@ -373,7 +240,7 @@ const initializeBot = async () => {
 
         // Login
         Logger.log("BOT", "→ Logging in to Discord...", "info");
-        await client.login(config.token);
+        await client.login(config.discord.token);
 
         // Make sure client is fully initialized before continuing
         if (!client.user) {

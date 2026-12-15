@@ -1,6 +1,6 @@
 const fs = require("fs");
 const path = require("path");
-const base = "c:/Users/rana2/OneDrive/Documents/codes/project-kiyo/project-kiyo/src/commands";
+const base = path.join(__dirname, "src", "commands");
 let total = 0,
     withCooldown = 0;
 const missing = [];
