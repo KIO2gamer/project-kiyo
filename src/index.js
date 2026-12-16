@@ -1,6 +1,13 @@
 require("dotenv").config();
 const path = require("path");
-const { REST, Routes, Client, Collection, GatewayIntentBits } = require("discord.js");
+const {
+    REST,
+    Routes,
+    Client,
+    Collection,
+    GatewayIntentBits,
+    Partials,
+} = require("discord.js");
 const { Player } = require("discord-player");
 const Logger = require("./utils/logger");
 require("./utils/slowBufferCompat");
@@ -33,6 +40,15 @@ function createClient() {
             GatewayIntentBits.MessageContent,
             GatewayIntentBits.GuildMembers,
             GatewayIntentBits.GuildVoiceStates,
+            GatewayIntentBits.GuildModeration,
+            GatewayIntentBits.GuildMessageReactions,
+        ],
+        partials: [
+            Partials.Message,
+            Partials.Channel,
+            Partials.Reaction,
+            Partials.GuildMember,
+            Partials.User,
         ],
     });
 
@@ -42,6 +58,7 @@ function createClient() {
     client.commandCache = new CommandCache(5 * 60 * 1000); // 5-minute TTL
     client.cooldowns = new Collection();
     client.categories = new Collection();
+    client.guildCommandPermissions = new Map();
 
     // Initialize music player
     const player = new Player(client, {
@@ -85,29 +102,37 @@ function loadEvents(client, eventsPath) {
     return loadEventHandlers(client, eventsPath);
 }
 
-// Deploy commands to Discord API
+// Deploy commands to Discord API (guild-scoped when GUILDID is set, global otherwise)
 const deployCommands = async (client) => {
     Logger.log("DEPLOY", "Deploying commands...");
     const commands = client.commandRegistry.toJSON();
 
     const rest = new REST({ version: "10" }).setToken(config.discord.token);
     try {
-        await rest.put(Routes.applicationCommands(config.discord.clientId), {
-            body: [],
-        });
+        if (config.discord.guildIds.length > 0) {
+            // Clear global commands when using guild-scoped deployment to avoid duplicate slash commands
+            await rest.put(Routes.applicationCommands(config.discord.clientId), {
+                body: [],
+            });
 
-        for (const guildId of config.discord.guildIds) {
-            try {
-                const result = await rest.put(
-                    Routes.applicationGuildCommands(config.discord.clientId, guildId),
-                    { body: commands },
-                );
-                Logger.success(
-                    `Successfully deployed ${result.length} commands to guild ${guildId}`,
-                );
-            } catch (error) {
-                Logger.error(`Failed to deploy commands to guild ${guildId}: ${error}`);
+            for (const guildId of config.discord.guildIds) {
+                try {
+                    const result = await rest.put(
+                        Routes.applicationGuildCommands(config.discord.clientId, guildId),
+                        { body: commands },
+                    );
+                    Logger.success(
+                        `Successfully deployed ${result.length} commands to guild ${guildId}`,
+                    );
+                } catch (error) {
+                    Logger.error(`Failed to deploy commands to guild ${guildId}: ${error}`);
+                }
             }
+        } else {
+            const result = await rest.put(Routes.applicationCommands(config.discord.clientId), {
+                body: commands,
+            });
+            Logger.success(`Successfully deployed ${result.length} global application commands`);
         }
     } catch (error) {
         Logger.error(`Command deployment failed: ${error}`);
@@ -116,8 +141,13 @@ const deployCommands = async (client) => {
 
 // Setup graceful shutdown
 const setupGracefulShutdown = (client) => {
-    process.on("SIGINT", async () => {
-        Logger.log("BOT", "Shutting down gracefully...");
+    let isShuttingDown = false;
+
+    const shutdown = async (signal) => {
+        if (isShuttingDown) return;
+        isShuttingDown = true;
+
+        Logger.log("BOT", `Received ${signal}. Shutting down gracefully...`);
 
         // Stop status rotator
         if (client.statusRotator) {
@@ -129,37 +159,39 @@ const setupGracefulShutdown = (client) => {
             await client.oauth2Handler.stop();
         }
 
+        // Flush buffered stats before closing database
+        if (client.statsTracker) {
+            await client.statsTracker.flushBatches();
+        }
+
         await closeDatabase();
         client.destroy();
         process.exit(0);
-    });
+    };
+
+    process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
 };
 
-// Add to your bot initialization code
+// Load per-guild command permissions into an isolated guildId:commandName cache
 async function loadCommandPermissions(client) {
     try {
         const permissions = await CommandPermissions.find({});
+        client.guildCommandPermissions.clear();
 
+        let loadedCount = 0;
         for (const permDoc of permissions) {
-            const command = client.commands.get(permDoc.commandName);
-            if (command) {
-                // Initialize permissions object if it doesn't exist
-                if (!command.permissions) command.permissions = {};
+            if (!permDoc.guildId || !permDoc.commandName) continue;
+            if (!client.commands.has(permDoc.commandName)) continue;
 
-                // Set role permissions
-                if (!command.permissions.roles) command.permissions.roles = {};
-                for (const [roleId, allowed] of permDoc.permissions.roles.entries()) {
-                    command.permissions.roles[roleId] = allowed;
-                }
-
-                // Set user permissions
-                if (!command.permissions.users) command.permissions.users = {};
-                for (const [userId, allowed] of permDoc.permissions.users.entries()) {
-                    command.permissions.users[userId] = allowed;
-                }
-            }
+            const key = `${permDoc.guildId}:${permDoc.commandName}`;
+            client.guildCommandPermissions.set(key, {
+                roles: new Map(permDoc.permissions?.roles || []),
+                users: new Map(permDoc.permissions?.users || []),
+            });
+            loadedCount++;
         }
-        Logger.log("COMMANDS", `Loaded permissions for ${permissions.length} commands`);
+        Logger.log("COMMANDS", `Loaded guild permissions for ${loadedCount} command entries`);
     } catch (error) {
         Logger.error("Error loading command permissions:", error);
     }
@@ -279,7 +311,7 @@ const initializeBot = async () => {
                 }
             },
             5 * 60 * 1000,
-        );
+        ).unref();
 
         // Periodic cache cleanup (every 10 minutes)
         setInterval(
@@ -290,7 +322,7 @@ const initializeBot = async () => {
                 }
             },
             10 * 60 * 1000,
-        );
+        ).unref();
 
         // Setup graceful shutdown
         setupGracefulShutdown(client);

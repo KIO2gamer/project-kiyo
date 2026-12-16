@@ -14,6 +14,7 @@ module.exports = {
         .setName("set_cmd_perms")
         .setDescription("Set permissions for commands")
         .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDMPermission(false)
         .addStringOption((option) =>
             option
                 .setName("command")
@@ -65,13 +66,26 @@ module.exports = {
      * Stores permissions in database for persistence between bot restarts.
      */
     async execute(interaction) {
+        if (!interaction.inGuild()) {
+            return interaction.reply({
+                content: "❌ This command can only be used inside a server.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         try {
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-            // Check if user is bot owner
-            if (interaction.user.id !== process.env.OWNER_ID) {
+            // Allow Server Administrators (for their own server) or the configured Bot Owner
+            const ownerId = process.env.BOT_OWNER_ID || process.env.OWNER_ID;
+            const isOwner = Boolean(ownerId && interaction.user.id === ownerId);
+            const isGuildAdmin = Boolean(
+                interaction.memberPermissions?.has(PermissionFlagsBits.Administrator),
+            );
+
+            if (!isOwner && !isGuildAdmin) {
                 return await interaction.editReply({
-                    content: "Only the bot owner can use this command!",
+                    content: "❌ You need the **Administrator** permission to manage command permissions for this server.",
                 });
             }
 
@@ -123,18 +137,15 @@ module.exports = {
             // Save to database
             await permissionsDoc.save();
 
-            // Also update in-memory permissions for immediate effect
-            if (!command.permissions) command.permissions = {};
-
-            if (role) {
-                if (!command.permissions.roles) command.permissions.roles = {};
-                command.permissions.roles[role.id] = allowed;
+            // Update guild-isolated in-memory permission cache for immediate effect
+            if (!interaction.client.guildCommandPermissions) {
+                interaction.client.guildCommandPermissions = new Map();
             }
-
-            if (user) {
-                if (!command.permissions.users) command.permissions.users = {};
-                command.permissions.users[user.id] = allowed;
-            }
+            const cacheKey = `${interaction.guild.id}:${commandName}`;
+            interaction.client.guildCommandPermissions.set(cacheKey, {
+                roles: new Map(permissionsDoc.permissions.roles),
+                users: new Map(permissionsDoc.permissions.users),
+            });
 
             // Create success embed
             const embed = new EmbedBuilder()

@@ -31,6 +31,13 @@ module.exports = {
         try {
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
+            const ownerId = process.env.BOT_OWNER_ID || process.env.OWNER_ID;
+            if (!ownerId || interaction.user.id !== ownerId) {
+                return await interaction.editReply({
+                    content: "❌ Only the configured bot owner (`BOT_OWNER_ID`) can reload bot commands.",
+                });
+            }
+
             const commandName = interaction.options.getString("command");
             const foldersPath = path.join(__dirname, "..");
             const commandFolders = fs.readdirSync(foldersPath).filter((folder) => {
@@ -84,8 +91,17 @@ module.exports = {
                 }
 
                 // Only after validation, remove old command and add new one
+                newCommand.category = path.basename(path.dirname(commandPath)).toLowerCase();
+                newCommand.filePath = commandPath;
                 interaction.client.commands.delete(commandName);
                 interaction.client.commands.set(newCommand.data.name, newCommand);
+                if (interaction.client.commandRegistry) {
+                    const entries = Array.from(interaction.client.commands.values()).map((cmd) => ({
+                        command: cmd,
+                        category: cmd.category || "uncategorized",
+                    }));
+                    interaction.client.commandRegistry.replace(entries);
+                }
 
                 const successEmbed = new EmbedBuilder()
                     .setTitle("Command Reloaded")
@@ -151,7 +167,10 @@ module.exports = {
                         delete require.cache[require.resolve(filePath)];
 
                         const command = require(filePath);
+                        if (command.disabled === true) continue;
                         if (command.data && command.execute) {
+                            command.category = folder.toLowerCase();
+                            command.filePath = filePath;
                             interaction.client.commands.set(command.data.name, command);
                             reloadedCount++;
                         } else {
@@ -163,6 +182,14 @@ module.exports = {
                         errors.push(`${file}: ${error.message}`);
                     }
                 }
+            }
+
+            if (interaction.client.commandRegistry) {
+                const entries = Array.from(interaction.client.commands.values()).map((cmd) => ({
+                    command: cmd,
+                    category: cmd.category || "uncategorized",
+                }));
+                interaction.client.commandRegistry.replace(entries);
             }
 
             const statusEmbed = new EmbedBuilder()

@@ -4,22 +4,22 @@ const commandPermissionsSchema = new mongoose.Schema({
     commandName: {
         type: String,
         required: true,
-        unique: true,
     },
     guildId: {
         type: String,
         required: true,
+        index: true,
     },
     permissions: {
         roles: {
             type: Map,
             of: Boolean,
-            default: new Map(),
+            default: () => new Map(),
         },
         users: {
             type: Map,
             of: Boolean,
-            default: new Map(),
+            default: () => new Map(),
         },
     },
     createdAt: {
@@ -32,10 +32,11 @@ const commandPermissionsSchema = new mongoose.Schema({
     },
 });
 
-// Update the updatedAt field on save
-commandPermissionsSchema.pre("save", function (next) {
+commandPermissionsSchema.index({ guildId: 1, commandName: 1 }, { unique: true });
+
+// Update the updatedAt field on save (Mongoose 9 compatible)
+commandPermissionsSchema.pre("save", function () {
     this.updatedAt = Date.now();
-    next();
 });
 
 module.exports = mongoose.model("CommandPermissions", commandPermissionsSchema);

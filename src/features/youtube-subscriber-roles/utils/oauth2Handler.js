@@ -6,6 +6,15 @@ const TempOAuth2Storage = require("../database/tempOAuth2Storage");
 const Logger = require("../../../utils/logger");
 const { logError } = require("../../../utils/errorHandler");
 
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
 class OAuth2Handler {
     constructor() {
         this.app = express();
@@ -22,40 +31,19 @@ class OAuth2Handler {
             const { code, state, error } = req.query;
 
             if (error) {
-                return res.send(`
-                    <html>
-                        <head>
-                            <title>Authorization Error</title>
-                            <style>
-                                body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                                .error { color: #ff0000; }
-                            </style>
-                        </head>
-                        <body>
-                            <h1 class="error">Authorization Error</h1>
-                            <p>There was an error during authorization: ${error}</p>
-                            <p>You can close this window and try again.</p>
-                        </body>
-                    </html>
-                `);
+                return res
+                    .status(400)
+                    .send(
+                        this.renderErrorPage(
+                            `There was an error during authorization: ${escapeHtml(error)}`,
+                        ),
+                    );
             }
 
             if (!code || !state) {
-                return res.send(`
-                    <html>
-                        <head>
-                            <title>Invalid Request</title>
-                            <style>
-                                body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                                .error { color: #ff0000; }
-                            </style>
-                        </head>
-                        <body>
-                            <h1 class="error">Invalid Request</h1>
-                            <p>Missing required parameters. Please try again.</p>
-                        </body>
-                    </html>
-                `);
+                return res
+                    .status(400)
+                    .send(this.renderErrorPage("Missing required parameters. Please try again."));
             }
 
             try {
@@ -68,10 +56,10 @@ class OAuth2Handler {
                 const tokenResponse = await axios.post(
                     "https://discord.com/api/oauth2/token",
                     new URLSearchParams({
-                        client_id: process.env.DISCORD_CLIENT_ID,
+                        client_id: process.env.DISCORD_CLIENT_ID || process.env.CLIENTID,
                         client_secret: process.env.DISCORD_CLIENT_SECRET,
                         grant_type: "authorization_code",
-                        code: code,
+                        code: String(code),
                         redirect_uri: process.env.DISCORD_REDIRECT_URI,
                     }),
                     {
@@ -127,6 +115,7 @@ class OAuth2Handler {
                 );
 
                 if (youtubeConnection) {
+                    const safeChannelName = escapeHtml(youtubeConnection.name);
                     res.send(`
                         <html>
                             <head>
@@ -139,7 +128,7 @@ class OAuth2Handler {
                             </head>
                             <body>
                                 <h1 class="success">✅ Authorization Successful!</h1>
-                                <p class="info">YouTube channel found: <strong>${youtubeConnection.name}</strong></p>
+                                <p class="info">YouTube channel found: <strong>${safeChannelName}</strong></p>
                                 <p>You can now close this window and click "I've Already Authorized" in Discord to complete the verification process.</p>
                             </body>
                         </html>
@@ -226,7 +215,7 @@ class OAuth2Handler {
                 </head>
                 <body>
                     <h1 class="error">Authorization Error</h1>
-                    <p>${message}</p>
+                    <p>${escapeHtml(message)}</p>
                     <p>You can close this window and try again.</p>
                 </body>
             </html>
@@ -235,11 +224,13 @@ class OAuth2Handler {
 
     verifyState(state) {
         try {
-            if (!state) return null;
+            if (!state || typeof state !== "string") return null;
             const secret = process.env.OAUTH_STATE_SECRET || process.env.DISCORD_CLIENT_SECRET;
             if (!secret) return null;
 
-            const [payloadB64, signature] = state.split(".");
+            const parts = state.split(".");
+            if (parts.length !== 2) return null;
+            const [payloadB64, signature] = parts;
             if (!payloadB64 || !signature) return null;
 
             const expectedSig = crypto
@@ -247,13 +238,27 @@ class OAuth2Handler {
                 .update(payloadB64)
                 .digest("base64url");
 
-            if (signature !== expectedSig) return null;
+            const sigBuf = Buffer.from(signature, "utf8");
+            const expectedBuf = Buffer.from(expectedSig, "utf8");
+            if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+                return null;
+            }
 
             const payloadJson = Buffer.from(payloadB64, "base64url").toString("utf8");
             const payload = JSON.parse(payloadJson);
 
-            // Expire after 15 minutes
-            if (Date.now() - payload.iat > 15 * 60 * 1000) return null;
+            if (
+                !payload ||
+                typeof payload.userId !== "string" ||
+                typeof payload.guildId !== "string" ||
+                typeof payload.iat !== "number"
+            ) {
+                return null;
+            }
+
+            // Expire after 15 minutes (allow 60s clock skew)
+            const age = Date.now() - payload.iat;
+            if (age < -60000 || age > 15 * 60 * 1000) return null;
 
             return payload;
         } catch (error) {

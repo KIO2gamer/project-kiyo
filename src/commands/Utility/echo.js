@@ -38,12 +38,28 @@ module.exports = {
         .addBooleanOption((option) =>
             option.setName("embed").setDescription("Whether or not the echo should be embedded"),
         )
-        .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels),
+        .setDefaultMemberPermissions(PermissionFlagsBits.ManageChannels)
+        .setDMPermission(false),
 
     async execute(interaction) {
+        if (!interaction.inGuild()) {
+            return interaction.reply({
+                content: "❌ This command can only be used inside a server.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         const input = interaction.options.getString("input");
         const channel = interaction.options.getChannel("channel");
         const useEmbed = interaction.options.getBoolean("embed") || false;
+
+        // Only allow @everyone/@here/role pings if the invoking member has MentionEveryone
+        const canMentionEveryone = Boolean(
+            interaction.memberPermissions?.has(PermissionFlagsBits.MentionEveryone),
+        );
+        const allowedMentions = canMentionEveryone
+            ? { parse: ["users", "roles", "everyone"] }
+            : { parse: ["users"] };
 
         // Check if the bot has permission to send messages in the target channel
         if (
@@ -65,9 +81,12 @@ module.exports = {
                     .setDescription(input)
                     .setTimestamp();
 
-                await channel.send({ embeds: [echoEmbed] });
+                await channel.send({ embeds: [echoEmbed], allowedMentions });
             } else {
-                await channel.send(`**Message:** ${input}\n*Echoed by: ${interaction.user.tag}*`);
+                await channel.send({
+                    content: `**Message:** ${input}\n*Echoed by: ${interaction.user.tag}*`,
+                    allowedMentions,
+                });
             }
 
             await interaction.reply({
@@ -75,13 +94,11 @@ module.exports = {
                 flags: MessageFlags.Ephemeral,
             });
         } catch (error) {
-            handleError(
+            await handleError(
                 interaction,
                 error,
-                await interaction.reply({
-                    content: "There was an error trying to execute that command.",
-                    flags: MessageFlags.Ephemeral,
-                }),
+                "COMMAND_EXECUTION",
+                "There was an error trying to execute that command.",
             );
         }
     },

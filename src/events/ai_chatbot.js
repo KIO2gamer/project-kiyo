@@ -5,8 +5,23 @@ const ChatHistory = require("./../database/ChatHistory");
 const { handleError } = require("./../utils/errorHandler");
 const Logger = require("./../utils/logger");
 
-// Initialize Gemini AI
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+// Lazy-initialized Gemini AI model so missing GEMINI_API_KEY does not fail at startup
+let cachedModel = null;
+
+function getModel() {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) return null;
+    if (!cachedModel) {
+        const genAI = new GoogleGenerativeAI(apiKey);
+        cachedModel = genAI.getGenerativeModel({
+            model: "gemini-2.5-flash",
+            systemInstruction: AI_PROMPT_INSTRUCTION,
+            safetySettings: safetySettings,
+            generationConfig: generationConfig,
+        });
+    }
+    return cachedModel;
+}
 
 // User rate limiting
 const RATE_LIMIT = {
@@ -26,7 +41,7 @@ setInterval(() => {
             RATE_LIMIT.userTimestamps.set(userId, validTimestamps);
         }
     }
-}, 300000);
+}, 300000).unref();
 
 // Safety configuration with more nuanced thresholds
 const safetySettings = [
@@ -97,17 +112,15 @@ IMAGE RESPONSES:
 
 Remember: You're just hanging out and chatting. Be genuine, be curious, and let conversations flow naturally.`;
 
-// Initialize the generative model once
-const model = genAI.getGenerativeModel({
-    model: "gemini-2.5-flash",
-    systemInstruction: AI_PROMPT_INSTRUCTION,
-    safetySettings: safetySettings,
-    generationConfig: generationConfig,
-});
-
-// Cache for AI channels to reduce database queries
+// Cache for AI channels to reduce database queries (caches both positive and negative guild lookups)
 const aiChannelCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+function invalidateAIChannelCache(guildId) {
+    if (guildId) {
+        aiChannelCache.delete(`guild:${guildId}`);
+    }
+}
 
 // Cached regex patterns for performance
 const REGEX_PATTERNS = {
@@ -129,8 +142,8 @@ const REGEX_PATTERNS = {
 module.exports = {
     name: Events.MessageCreate,
     async execute(message) {
-        // Skip bot messages and commands
-        if (message.author.bot || message.content.startsWith("!")) return;
+        // Skip bot messages, commands, or when Gemini API key is not configured
+        if (message.author.bot || message.content.startsWith("!") || !getModel()) return;
 
         try {
             // Check if channel is configured for AI chat
@@ -184,32 +197,33 @@ module.exports = {
             // Get current timestamp
             const currentTime = Date.now();
 
-            // Check cache first
+            // Check cache first (covers both non-AI channels and guilds without AI configured)
             const cacheKey = `guild:${guildId}`;
             if (aiChannelCache.has(cacheKey)) {
                 const cachedData = aiChannelCache.get(cacheKey);
-                // Return if valid and matching channel
-                if (
-                    currentTime < cachedData.expiry &&
-                    message.channel.id === cachedData.channelId
-                ) {
-                    return cachedData.data;
+                if (currentTime < cachedData.expiry) {
+                    return cachedData.channelId && message.channel.id === cachedData.channelId
+                        ? cachedData.data
+                        : null;
                 }
+                aiChannelCache.delete(cacheKey);
             }
 
-            // Not in cache or expired, query database
-            const aiChannelDoc = await AIChatChannel.findOne({ guildId });
+            // Not in cache or expired, query database once per guild TTL
+            const aiChannelDoc = await AIChatChannel.findOne({ guildId }).lean();
+            const activeChannelId =
+                aiChannelDoc && aiChannelDoc.enabled !== false ? aiChannelDoc.channelId : null;
 
-            if (!aiChannelDoc || message.channel.id !== aiChannelDoc.channelId) {
-                return null;
-            }
-
-            // Update cache
+            // Cache positive and negative results so non-AI channels never hit MongoDB
             aiChannelCache.set(cacheKey, {
-                data: aiChannelDoc,
-                channelId: aiChannelDoc.channelId,
+                data: activeChannelId ? aiChannelDoc : null,
+                channelId: activeChannelId,
                 expiry: currentTime + CACHE_TTL,
             });
+
+            if (!activeChannelId || message.channel.id !== activeChannelId) {
+                return null;
+            }
 
             return aiChannelDoc;
         } catch (error) {
@@ -281,7 +295,9 @@ module.exports = {
                 ? `${message.content}\n\n[Respond naturally to both my message and this image]`
                 : "What do you think about this image? [Respond casually like you're chatting with a friend]";
 
-            const result = await model.generateContent([{ text: userPrompt }, imagePart]);
+            const activeModel = getModel();
+            if (!activeModel) return;
+            const result = await activeModel.generateContent([{ text: userPrompt }, imagePart]);
 
             const description = result.response.text();
             await sendLongMessage(message, description);
@@ -311,7 +327,9 @@ module.exports = {
                         },
                     };
 
-                    const result = await model.generateContent([
+                    const activeModel = getModel();
+                    if (!activeModel) throw new Error("Gemini API key is not configured");
+                    const result = await activeModel.generateContent([
                         { text: `Briefly describe image ${i + 1} of ${imagesToProcess.length}:` },
                         imagePart,
                     ]);
@@ -334,7 +352,9 @@ ${descriptions.join("\n")}
 
 Based on these images and the user's message, provide a unified response.`;
 
-                const result = await model.generateContent(finalPrompt);
+                const activeModel = getModel();
+                if (!activeModel) return;
+                const result = await activeModel.generateContent(finalPrompt);
                 await sendLongMessage(message, result.response.text());
             } else {
                 // Otherwise just send the individual descriptions
@@ -581,7 +601,11 @@ Based on these images and the user's message, provide a unified response.`;
             const validHistory = this.ensureValidHistory(geminiConversation.slice(0, -1));
 
             // Start a chat with the conversation history
-            const chat = model.startChat({
+            const activeModel = getModel();
+            if (!activeModel) {
+                throw new Error("Gemini API key is not configured");
+            }
+            const chat = activeModel.startChat({
                 history: validHistory,
             });
 
@@ -752,6 +776,7 @@ Based on these images and the user's message, provide a unified response.`;
             return false;
         }
     },
+    invalidateAIChannelCache,
 };
 
 // Optimized utility function to send long messages with better chunking

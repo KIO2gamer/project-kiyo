@@ -161,24 +161,27 @@ function updateErrorStats(category, error) {
  * @param {string} suggestion - The suggested solution
  * @returns {EmbedBuilder} The error embed
  */
-function createErrorEmbed(category, errorMessage, suggestion) {
+function createErrorEmbed(category, errorMessage, suggestion, allowDetails = false) {
     const { emoji, color, message } = ERROR_CATEGORIES[category] || ERROR_CATEGORIES.UNKNOWN;
 
-    return new EmbedBuilder()
+    const embed = new EmbedBuilder()
         .setTitle(`${emoji} ${message}`)
         .setDescription("An error occurred while processing your command.")
-        .addFields(
-            { name: "💡 Suggestion", value: suggestion },
-            {
-                name: "🔍 Details",
-                value:
-                    process.env.NODE_ENV === "development"
-                        ? `\`\`\`js\n${errorMessage.substring(0, 500)}\n\`\`\``
-                        : "Click the button below to see technical details.",
-            },
-        )
+        .addFields({ name: "💡 Suggestion", value: suggestion })
         .setColor(color)
         .setTimestamp();
+
+    if (allowDetails) {
+        embed.addFields({
+            name: "🔍 Details",
+            value:
+                process.env.NODE_ENV === "development"
+                    ? `\`\`\`js\n${errorMessage.substring(0, 500)}\n\`\`\``
+                    : "Click the button below to see technical details.",
+        });
+    }
+
+    return embed;
 }
 
 /**
@@ -228,8 +231,9 @@ async function handleError(...args) {
     let commandContext = {};
 
     // Parse arguments and extract context
+    let discordMessage = null;
     for (const arg of args) {
-        if (arg?.reply || arg?.editReply) {
+        if (typeof arg?.editReply === "function" || typeof arg?.isRepliable === "function") {
             interaction = arg;
             // Extract command context if available
             if (interaction.commandName) {
@@ -240,6 +244,12 @@ async function handleError(...args) {
                     guild: interaction.guild?.name || "DM",
                 };
             }
+        } else if (arg?.author && arg?.channel && typeof arg?.reply === "function") {
+            discordMessage = arg;
+            commandContext = {
+                channel: discordMessage.channel?.name || "unknown",
+                guild: discordMessage.guild?.name || "DM",
+            };
         } else if (arg?.edit && !sent) {
             sent = arg;
         } else {
@@ -283,11 +293,18 @@ async function handleError(...args) {
     // If no interaction, we're done after logging
     if (!interaction) return;
 
+    // Only reveal technical stack traces in development or to the configured bot owner
+    const ownerId = process.env.BOT_OWNER_ID || process.env.OWNER_ID;
+    const allowDetails =
+        showDetails &&
+        (process.env.NODE_ENV === "development" ||
+            Boolean(ownerId && interaction.user?.id === ownerId));
+
     // Create error embed and conditionally add button
-    const errorEmbed = createErrorEmbed(category, errorMessage, suggestion);
+    const errorEmbed = createErrorEmbed(category, errorMessage, suggestion, allowDetails);
     const components = [];
 
-    if (showDetails) {
+    if (allowDetails) {
         const row = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
                 .setCustomId("show_full_error")
@@ -305,7 +322,6 @@ async function handleError(...args) {
                   ? interaction.editReply({
                         embeds: [errorEmbed],
                         components,
-                        flags: MessageFlags.Ephemeral,
                     })
                   : interaction.reply({
                         embeds: [errorEmbed],
@@ -313,8 +329,8 @@ async function handleError(...args) {
                         flags: MessageFlags.Ephemeral,
                     }));
 
-        // Set up button collector for showing technical details (only if showDetails is true)
-        if (showDetails && components.length > 0) {
+        // Set up button collector for showing technical details (only if allowDetails is true)
+        if (allowDetails && components.length > 0) {
             const collector = response.createMessageComponentCollector({
                 time: 60000,
                 filter: (i) => i.user.id === interaction.user.id,

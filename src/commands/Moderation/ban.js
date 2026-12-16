@@ -81,6 +81,7 @@ module.exports = {
 
             // Create moderation log entry
             const logEntry = new moderationLogs({
+                guildId: interaction.guild.id,
                 action: "ban",
                 moderator: interaction.user.id,
                 user: targetUser.id,

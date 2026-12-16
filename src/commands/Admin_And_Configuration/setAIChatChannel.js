@@ -7,6 +7,7 @@ const {
 
 const { handleError } = require("../../utils/errorHandler");
 const AIChatChannel = require("./../../database/AIChatChannel");
+const { invalidateAIChannelCache } = require("../../events/ai_chatbot");
 
 module.exports = {
     cooldown: 15,
@@ -91,13 +92,13 @@ module.exports = {
             try {
                 await AIChatChannel.findOneAndUpdate(
                     { guildId: interaction.guild.id },
-                    { channelId: channel.id },
+                    { channelId: channel.id, enabled: true },
                     { upsert: true, new: true },
                 );
+                invalidateAIChannelCache(interaction.guild.id);
 
                 await interaction.editReply({
                     content: `✅ AI chat channel has been set to ${channel}\nUsers can now interact with the AI chatbot in that channel.`,
-                    flags: MessageFlags.Ephemeral,
                 });
 
                 // Send a test message to the channel

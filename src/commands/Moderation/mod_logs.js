@@ -6,6 +6,7 @@ const {
     ComponentType,
     EmbedBuilder,
     MessageFlags,
+    PermissionFlagsBits,
 } = require("discord.js");
 const moderationLogs = require("./../../database/moderationLogs");
 const { parseRange } = require("../../utils/rangeParser");
@@ -25,6 +26,8 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName("mod_logs")
         .setDescription("View, edit, or delete moderation logs")
+        .setDefaultMemberPermissions(PermissionFlagsBits.ModerateMembers)
+        .setDMPermission(false)
         .addSubcommand((sub) =>
             sub
                 .setName("view")
@@ -92,6 +95,21 @@ module.exports = {
         ),
 
     async execute(interaction) {
+        if (!interaction.inGuild()) {
+            return interaction.reply({
+                content: "❌ This command can only be used in a server.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.ModerateMembers)) {
+            return interaction.reply({
+                content: "❌ You need the Moderate Members permission to access moderation logs.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
+        const guildId = interaction.guild.id;
         const sub = interaction.options.getSubcommand();
         if (sub === "view") {
             const limit = interaction.options.getInteger("limit") || 5;
@@ -102,10 +120,13 @@ module.exports = {
             const moderator = interaction.options.getUser("moderator");
 
             try {
-                const query = {};
+                const query = { guildId };
                 if (logNumber) query.logNumber = logNumber;
                 if (user) query.user = user.id;
-                if (action) query.action = action;
+                if (action) {
+                    query.action =
+                        action === "tempban" ? { $in: ["tempban", "temp_ban"] } : action;
+                }
                 if (moderator) query.moderator = moderator.id;
 
                 if (logRange) {
@@ -225,7 +246,7 @@ module.exports = {
                 }
 
                 if (logNumber) {
-                    const log = await moderationLogs.findOne({ logNumber });
+                    const log = await moderationLogs.findOne({ guildId, logNumber });
                     if (log) {
                         log.reason = newReason;
                         await log.save();
@@ -252,7 +273,7 @@ module.exports = {
                     }
                     const { start, end } = range;
                     const result = await moderationLogs.updateMany(
-                        { logNumber: { $gte: start, $lte: end } },
+                        { guildId, logNumber: { $gte: start, $lte: end } },
                         { $set: { reason: newReason } },
                     );
                     if (result.matchedCount > 0) {
@@ -296,7 +317,7 @@ module.exports = {
                 }
 
                 if (logNumber) {
-                    const log = await moderationLogs.findOneAndDelete({ logNumber });
+                    const log = await moderationLogs.findOneAndDelete({ guildId, logNumber });
                     if (log) {
                         await interaction.editReply(`Successfully deleted log #${logNumber}.`);
                     } else {
@@ -319,6 +340,7 @@ module.exports = {
                     }
                     const { start, end } = range;
                     const deletedLogs = await moderationLogs.deleteMany({
+                        guildId,
                         logNumber: { $gte: start, $lte: end },
                     });
                     if (deletedLogs.deletedCount > 0) {

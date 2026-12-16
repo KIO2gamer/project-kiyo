@@ -25,9 +25,17 @@ module.exports = {
     data: new SlashCommandBuilder()
         .setName("get_yt_sub_role")
         .setDescription("Get a role based on your YouTube subscriber count")
-        .setDefaultMemberPermissions(PermissionFlagsBits.SendMessages),
+        .setDefaultMemberPermissions(PermissionFlagsBits.SendMessages)
+        .setDMPermission(false),
 
     async execute(interaction) {
+        if (!interaction.inGuild()) {
+            return interaction.reply({
+                content: "❌ This command can only be used inside a server.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         try {
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
@@ -47,7 +55,7 @@ module.exports = {
             }
 
             // Check if Discord OAuth2 is configured
-            const clientId = process.env.DISCORD_CLIENT_ID;
+            const clientId = process.env.DISCORD_CLIENT_ID || process.env.CLIENTID;
             const clientSecret = process.env.DISCORD_CLIENT_SECRET;
             const redirectUri = process.env.DISCORD_REDIRECT_URI;
 
@@ -128,14 +136,14 @@ module.exports = {
                     .setStyle(ButtonStyle.Success),
             );
 
-            await interaction.editReply({
+            const replyMessage = await interaction.editReply({
                 embeds: [embed],
                 components: [row],
             });
 
-            // Set up button interaction collector
+            // Set up button interaction collector on the ephemeral reply
             const filter = (i) => i.customId === `yt_verify_${userId}` && i.user.id === userId;
-            const collector = interaction.channel.createMessageComponentCollector({
+            const collector = replyMessage.createMessageComponentCollector({
                 filter,
                 time: 300000, // 5 minutes
             });
@@ -217,11 +225,8 @@ module.exports = {
 
     async verifyYouTubeChannel(interaction, userId, guildId, roleConfig) {
         try {
-            // Check if we have stored OAuth2 tokens for this user
-            const oauthData = await TempOAuth2Storage.findOne({ userId });
-            // If multiple guilds, prefer guild-bound record
-            const scopedOAuth = await TempOAuth2Storage.findOne({ userId, guildId });
-            const oauthRecord = scopedOAuth || oauthData;
+            // Strictly enforce guild-bound OAuth2 record to prevent cross-guild token reuse
+            const oauthRecord = await TempOAuth2Storage.findOne({ userId, guildId });
 
             if (!oauthRecord || oauthRecord.expiresAt < new Date()) {
                 const embed = new EmbedBuilder()
@@ -337,7 +342,9 @@ module.exports = {
             }
 
             // Check if user already has this role
-            const member = interaction.guild.members.cache.get(userId);
+            const member =
+                interaction.guild.members.cache.get(userId) ||
+                (await interaction.guild.members.fetch(userId));
             if (member.roles.cache.has(targetRole.id)) {
                 const embed = new EmbedBuilder()
                     .setTitle("✅ Role Already Assigned")
@@ -365,6 +372,9 @@ module.exports = {
 
             // Add the new role
             await member.roles.add(targetRole);
+
+            // Consume temporary OAuth token once verified
+            await TempOAuth2Storage.deleteOne({ _id: oauthRecord._id });
 
             // Create success embed
             const embed = new EmbedBuilder()
@@ -419,6 +429,9 @@ module.exports = {
 
     createStateToken({ userId, guildId }) {
         const secret = process.env.OAUTH_STATE_SECRET || process.env.DISCORD_CLIENT_SECRET;
+        if (!secret) {
+            throw new Error("OAuth state secret is not configured");
+        }
         const payload = {
             userId,
             guildId,

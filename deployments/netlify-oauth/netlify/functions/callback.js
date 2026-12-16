@@ -1,5 +1,60 @@
 const axios = require("axios");
+const crypto = require("crypto");
 const mongoose = require("mongoose");
+
+function escapeHtml(value) {
+    return String(value ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+}
+
+function verifyState(state) {
+    try {
+        if (!state || typeof state !== "string") return null;
+        const secret = process.env.OAUTH_STATE_SECRET || process.env.DISCORD_CLIENT_SECRET;
+        if (!secret) return null;
+
+        const parts = state.split(".");
+        if (parts.length !== 2) return null;
+        const [payloadB64, signature] = parts;
+        if (!payloadB64 || !signature) return null;
+
+        const expectedSig = crypto
+            .createHmac("sha256", secret)
+            .update(payloadB64)
+            .digest("base64url");
+
+        const sigBuf = Buffer.from(signature, "utf8");
+        const expectedBuf = Buffer.from(expectedSig, "utf8");
+        if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+            return null;
+        }
+
+        const payloadJson = Buffer.from(payloadB64, "base64url").toString("utf8");
+        const payload = JSON.parse(payloadJson);
+
+        if (
+            !payload ||
+            typeof payload.userId !== "string" ||
+            typeof payload.guildId !== "string" ||
+            typeof payload.iat !== "number"
+        ) {
+            return null;
+        }
+
+        // Expire after 15 minutes (allow 60s clock skew)
+        const age = Date.now() - payload.iat;
+        if (age < -60000 || age > 15 * 60 * 1000) return null;
+
+        return payload;
+    } catch (error) {
+        console.error("State verification failed:", error.message);
+        return null;
+    }
+}
 
 // MongoDB connection
 let cachedDb = null;
@@ -19,12 +74,15 @@ async function connectToDatabase() {
     }
 }
 
-// TempOAuth2Storage Schema
+// TempOAuth2Storage Schema (synced with bot schema: guild-scoped)
 const TempOAuth2Schema = new mongoose.Schema({
     userId: {
         type: String,
         required: true,
-        unique: true,
+    },
+    guildId: {
+        type: String,
+        required: true,
     },
     accessToken: {
         type: String,
@@ -44,16 +102,16 @@ const TempOAuth2Schema = new mongoose.Schema({
     },
 });
 
+TempOAuth2Schema.index({ userId: 1, guildId: 1 }, { unique: true });
+
 const TempOAuth2Storage =
     mongoose.models.TempOAuth2 || mongoose.model("TempOAuth2", TempOAuth2Schema);
 
 exports.handler = async (event) => {
-    // Set CORS headers
     const headers = {
-        "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type",
-        "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-        "Content-Type": "text/html",
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
     };
 
     // Handle preflight requests
@@ -81,7 +139,7 @@ exports.handler = async (event) => {
             headers,
             body: generateErrorPage(
                 "Authorization Error",
-                `There was an error during authorization: ${error}`,
+                `There was an error during authorization: ${escapeHtml(error)}`,
             ),
         };
     }
@@ -98,6 +156,18 @@ exports.handler = async (event) => {
     }
 
     try {
+        const statePayload = verifyState(state);
+        if (!statePayload) {
+            return {
+                statusCode: 400,
+                headers,
+                body: generateErrorPage(
+                    "Authorization Error",
+                    "Invalid or expired authorization state. Please run /get_yt_sub_role again.",
+                ),
+            };
+        }
+
         // Connect to database
         await connectToDatabase();
 
@@ -105,10 +175,10 @@ exports.handler = async (event) => {
         const tokenResponse = await axios.post(
             "https://discord.com/api/oauth2/token",
             new URLSearchParams({
-                client_id: process.env.DISCORD_CLIENT_ID,
+                client_id: process.env.DISCORD_CLIENT_ID || process.env.CLIENTID,
                 client_secret: process.env.DISCORD_CLIENT_SECRET,
                 grant_type: "authorization_code",
-                code: code,
+                code: String(code),
                 redirect_uri: process.env.DISCORD_REDIRECT_URI,
             }),
             {
@@ -129,6 +199,17 @@ exports.handler = async (event) => {
 
         const userId = userResponse.data.id;
 
+        if (userId !== statePayload.userId) {
+            return {
+                statusCode: 400,
+                headers,
+                body: generateErrorPage(
+                    "Authorization Error",
+                    "State/user mismatch. Please retry the verification flow from Discord.",
+                ),
+            };
+        }
+
         // Get user's connections
         const connectionsResponse = await axios.get(
             "https://discord.com/api/users/@me/connections",
@@ -142,12 +223,13 @@ exports.handler = async (event) => {
         const connections = connectionsResponse.data;
         const youtubeConnection = connections.find((conn) => conn.type === "youtube");
 
-        // Store the access token temporarily
+        // Store the access token temporarily, scoped to the guild in the verified state
         const expiresAt = new Date(Date.now() + expires_in * 1000);
         await TempOAuth2Storage.findOneAndUpdate(
-            { userId },
+            { userId, guildId: statePayload.guildId },
             {
                 userId,
+                guildId: statePayload.guildId,
                 accessToken: access_token,
                 refreshToken: refresh_token,
                 expiresAt,
@@ -161,7 +243,7 @@ exports.handler = async (event) => {
                 headers,
                 body: generateSuccessPage(
                     "Authorization Successful!",
-                    `YouTube channel found: <strong>${youtubeConnection.name}</strong>`,
+                    `YouTube channel found: <strong>${escapeHtml(youtubeConnection.name)}</strong>`,
                     'You can now close this window and click "I\'ve Already Authorized" in Discord to complete the verification process.',
                 ),
             };

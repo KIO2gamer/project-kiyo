@@ -17,6 +17,54 @@ const { renderLatexToPng } = require("../../utils/renderLatex");
 // Cache for built-in math functions/constants to avoid repeated lookups
 const MATH_BUILTINS = new Set(Object.keys(math));
 
+// Functions/nodes disallowed to prevent synchronous CPU/memory exhaustion on the event loop
+const DISALLOWED_FUNCTIONS = new Set([
+    "import",
+    "createUnit",
+    "evaluate",
+    "parse",
+    "simplify",
+    "derivative",
+    "compile",
+    "resolve",
+    "ones",
+    "zeros",
+    "identity",
+    "range",
+    "matrix",
+    "reshape",
+    "resize",
+    "kron",
+]);
+
+function assertSafeAst(node) {
+    let nodeCount = 0;
+    node.traverse((n) => {
+        nodeCount++;
+        if (nodeCount > 200) {
+            throw new Error("Expression is too complex");
+        }
+        if (n.isRangeNode || n.isAssignmentNode || n.isFunctionAssignmentNode) {
+            throw new Error("Ranges and assignments are not allowed in expressions");
+        }
+        if (n.isSymbolNode && DISALLOWED_FUNCTIONS.has(n.name)) {
+            throw new Error(`Function "${n.name}" is not permitted`);
+        }
+        if (n.isFunctionNode && n.fn?.name === "factorial") {
+            const arg = n.args?.[0];
+            if (arg?.isConstantNode && Number(arg.value) > 170) {
+                throw new Error("Factorial argument exceeds safe limit (max 170)");
+            }
+        }
+        if (n.isOperatorNode && n.fn === "factorial") {
+            const arg = n.args?.[0];
+            if (arg?.isConstantNode && Number(arg.value) > 170) {
+                throw new Error("Factorial argument exceeds safe limit (max 170)");
+            }
+        }
+    });
+}
+
 module.exports = {
     cooldown: 5,
     data: new SlashCommandBuilder()
@@ -26,12 +74,14 @@ module.exports = {
             option
                 .setName("expression")
                 .setDescription("The mathematical expression to calculate (e.g., 2 + 5 * 3)")
+                .setMaxLength(300)
                 .setRequired(true),
         )
         .addStringOption((option) =>
             option
                 .setName("vars")
                 .setDescription('Variable assignments, e.g. x=2,y=3 or {"x":2,"y":3}')
+                .setMaxLength(300)
                 .setRequired(false),
         ),
     description_full:
@@ -43,6 +93,8 @@ module.exports = {
         "/calculate sqrt(16) + log(100)",
     ],
     async execute(interaction) {
+        await interaction.deferReply();
+
         const expression = interaction.options.getString("expression");
         const varsStr = interaction.options.getString("vars");
 
@@ -50,8 +102,9 @@ module.exports = {
         const scope = parseVariables(varsStr);
 
         try {
-            // Parse the expression to generate LaTeX and evaluate
+            // Parse and validate the expression AST before simplification/evaluation
             const node = math.parse(expression);
+            assertSafeAst(node);
             const simplified = math.simplify(node);
 
             // Detect unbound symbols (variables not provided in scope and not built-ins)
@@ -148,15 +201,14 @@ module.exports = {
                 .setTitle("Result (image)")
                 .setImage("attachment://result.png");
 
-            await interaction.reply({
+            await interaction.editReply({
                 embeds: [embed, exprEmbed, simplifiedEmbed, resultEmbed],
                 files,
             });
         } catch (error) {
             handleError("Error calculating expression:", error);
-            await interaction.reply({
-                content: "Invalid mathematical expression. Please check your input.",
-                flags: MessageFlags.Ephemeral,
+            await interaction.editReply({
+                content: "❌ Invalid or unsupported mathematical expression. Please check your input.",
             });
         }
     },
@@ -205,7 +257,9 @@ function parseVariables(varsStr) {
  */
 function evaluateOrString(valStr) {
     try {
-        return math.evaluate(valStr);
+        const parsed = math.parse(valStr);
+        assertSafeAst(parsed);
+        return parsed.evaluate({});
     } catch {
         return valStr;
     }

@@ -25,7 +25,10 @@ function scheduleReminder(client, reminder) {
                 await Reminder.findByIdAndDelete(reminder._id);
                 return;
             }
-            await channel.send(`⏰ <@${reminder.userId}> Reminder: ${reminder.reminderMessage}`);
+            await channel.send({
+                content: `⏰ <@${reminder.userId}> Reminder: ${reminder.reminderMessage}`,
+                allowedMentions: { users: [reminder.userId], parse: [] },
+            });
             await Reminder.findByIdAndDelete(reminder._id);
         } catch (error) {
             handleError(`Error sending reminder: ${error.message}`);
@@ -49,7 +52,10 @@ function scheduleReminder(client, reminder) {
 async function scheduleUpcoming(client) {
     try {
         const horizon = new Date(Date.now() + SCHEDULE_HORIZON_MS);
-        const pending = await Reminder.find({ reminderTime: { $lte: horizon } });
+        const pending = await Reminder.find({
+            reminderTime: { $lte: horizon },
+            status: { $ne: "failed" },
+        });
 
         for (const reminder of pending) {
             scheduleReminder(client, reminder);
@@ -69,4 +75,5 @@ module.exports = {
         // Re-check every hour to schedule reminders that are now within the horizon
         setInterval(() => scheduleUpcoming(client), 60 * 60 * 1000);
     },
+    scheduleReminder,
 };

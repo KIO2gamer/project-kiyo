@@ -26,6 +26,7 @@ jobs:
                   filters: |
                       backend:
                         - 'src/**'
+                        - 'test/**'
                         - 'package.json'
                         - 'eslint.config.js'
                         - '.github/workflows/**'
@@ -51,7 +52,7 @@ jobs:
               run: npm ci
 
             - name: ESLint
-              run: npx eslint "src/**" "*.js"
+              run: npx eslint "src/**" "test/**" "*.js"
 
             - name: Prettier (check only)
               run: npx prettier --check .
@@ -83,9 +84,9 @@ jobs:
             - name: Create .env file
               run: |
                   touch .env
-                  echo "DISCORD_TOKEN=${{ secrets.DISCORD_TOKEN_TEST }}" >> .env
-                  echo "CLIENTID=${{ secrets.CLIENTID_TEST }}" >> .env
-                  echo "MONGODB_URL=${{ secrets.MONGODB_URL_TEST }}" >> .env
+                  echo "DISCORD_TOKEN=${{ secrets.DISCORD_TOKEN_TEST || 'test-discord-token' }}" >> .env
+                  echo "CLIENTID=${{ secrets.CLIENTID_TEST || 'test-client-id' }}" >> .env
+                  echo "MONGODB_URL=${{ secrets.MONGODB_URL_TEST || 'mongodb://localhost:27017/project-kiyo-test' }}" >> .env
                   echo "LOG_LEVEL=INFO" >> .env
                   echo "LOG_TO_FILE=false" >> .env
 

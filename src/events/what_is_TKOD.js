@@ -14,8 +14,13 @@ module.exports = {
      * @returns {Promise<void>} - A promise that resolves when the message is sent.
      */
     async execute(message) {
+        if (message.author.bot || !message.guild) return;
+        // Only trigger if TKOD_GUILD_ID is explicitly configured for that server
+        const targetGuildId = process.env.TKOD_GUILD_ID;
+        if (!targetGuildId || message.guild.id !== targetGuildId) return;
+
         const msg = message.content.toLowerCase();
-        if (msg.includes("tkod") && !message.author.bot) {
+        if (msg.includes("tkod")) {
             await message.channel.send("**T**he\n**K**IO2gamer\n**O**fficial\n**D**iscord");
         }
     },

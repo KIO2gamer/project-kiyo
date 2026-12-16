@@ -51,6 +51,7 @@ module.exports = {
             await interaction.guild.members.unban(bannedUser.user.id, reason);
 
             const logEntry = new moderationLogs({
+                guildId: interaction.guild.id,
                 action: "unban",
                 moderator: interaction.user.id,
                 user: bannedUser.user.id,

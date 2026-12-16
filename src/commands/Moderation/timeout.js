@@ -111,6 +111,7 @@ module.exports = {
                 await interaction.reply({ embeds: [embed] });
             } else {
                 const logEntry = new moderationLogs({
+                    guildId: interaction.guild.id,
                     action: "timeout",
                     duration: newTimeoutDuration,
                     moderator: interaction.user.id,

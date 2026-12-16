@@ -1,5 +1,6 @@
 const { SlashCommandBuilder } = require("discord.js");
 const Reminder = require("./../../database/reminderStorage");
+const { scheduleReminder } = require("./../../events/reminder_check");
 
 module.exports = {
     cooldown: 10,
@@ -10,6 +11,8 @@ module.exports = {
             option
                 .setName("time")
                 .setDescription("Time in seconds after which you want to be reminded")
+                .setMinValue(1)
+                .setMaxValue(2147483)
                 .setRequired(true),
         )
         .addStringOption((option) =>
@@ -44,18 +47,13 @@ module.exports = {
 
         await reminder.save();
 
-        // Confirm that the reminder is set
-        await interaction.reply(
-            `Reminder set! I'll remind you in ${time} seconds: "${reminderMessage}"`,
-        );
+        // Confirm that the reminder is set (disable mention parsing to prevent ping abuse)
+        await interaction.reply({
+            content: `Reminder set! I'll remind you in ${time} seconds: "${reminderMessage}"`,
+            allowedMentions: { parse: [] },
+        });
 
-        // Schedule the reminder
-        setTimeout(async () => {
-            const channel = await interaction.client.channels.fetch(channelId);
-            await channel.send(`⏰ <@${userId}> Reminder: ${reminderMessage}`);
-
-            // After sending the reminder, delete it from the database
-            await Reminder.findByIdAndDelete(reminder._id);
-        }, time * 1000);
+        // Register in the shared reminder scheduler to avoid duplicate timers and prevent mention injection
+        scheduleReminder(interaction.client, reminder);
     },
 };

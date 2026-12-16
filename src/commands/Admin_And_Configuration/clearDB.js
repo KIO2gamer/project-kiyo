@@ -1,101 +1,144 @@
-const { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } = require("discord.js");
-
-const { handleError } = require("./../../utils/errorHandler");
+const {
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
+    MessageFlags,
+    PermissionFlagsBits,
+    SlashCommandBuilder,
+} = require("discord.js");
 const mongoose = require("mongoose");
+const { handleError } = require("./../../utils/errorHandler");
+const { invalidateGuildSettings, invalidateAutoModConfig } = require("./../../utils/guildCache");
 
 module.exports = {
     cooldown: 30,
     data: new SlashCommandBuilder()
         .setName("clear_db")
-        .setDescription("⚠️ DANGER: Wipes all database contents. Admin only.")
-        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator),
+        .setDescription("⚠️ DANGER: Wipes stored bot data for this server (or entire DB for bot owner).")
+        .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+        .setDMPermission(false)
+        .addStringOption((option) =>
+            option
+                .setName("scope")
+                .setDescription("Data scope to wipe (defaults to current server only)")
+                .setRequired(false)
+                .addChoices(
+                    { name: "Current Server Only", value: "server" },
+                    { name: "Entire Database (Bot Owner Only)", value: "all" },
+                ),
+        ),
     description_full:
-        "Completely wipes all collections and data from the connected MongoDB database. This action is irreversible and should be used with extreme caution. Only server administrators can use this command.",
-    usage: "/clear_db",
-    examples: ["/clear_db"],
+        "Wipes stored database records for the current server (requires Server Administrator), or drops all database collections across all servers (strictly restricted to the configured BOT_OWNER_ID).",
+    usage: "/clear_db [scope:server|all]",
+    examples: ["/clear_db", "/clear_db scope:server", "/clear_db scope:all"],
 
-    /**
-     * Executes the clear database command.
-     *
-     * @param {Object} interaction - The interaction object from Discord.
-     * @param {Object} interaction.member - The member object of the user who initiated the interaction.
-     * @param {Object} interaction.member.permissions - The permissions object of the member.
-     * @param {Object} interaction.user - The user object of the member who initiated the interaction.
-     * @param {Object} interaction.channel - The channel object where the interaction was initiated.
-     * @param {Function} interaction.reply - Function to edit the initial reply of the interaction.
-     * @param {Function} interaction.followUp - Function to send a follow-up message to the interaction.
-     *
-     * @returns {Promise<void>} - A promise that resolves when the command execution is complete.
-     *
-     * @description
-     * This command checks if the user has the Administrator permission. If not, it sends an error message.
-     * If the user has the required permission, it sends a warning message and waits for the user to type `CONFIRM`.
-     * If the user confirms, it deletes all collections in the MongoDB database.
-     * If an error occurs during the process, it sends an appropriate error message.
-     */
     async execute(interaction) {
-        // Check if user has the highest admin role
-        if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
+        if (!interaction.inGuild()) {
+            return interaction.reply({
+                content: "❌ This command can only be used inside a server.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
+        if (!interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
             return interaction.reply({
                 content: "❌ You do not have permission to use this command.",
                 flags: MessageFlags.Ephemeral,
             });
         }
 
-        // Initial warning message
-        await interaction.reply({
-            content:
-                "⚠️ **DANGER**: This will permanently delete ALL data in the database. Are you absolutely sure?\nType `CONFIRM` to proceed.",
+        const scope = interaction.options.getString("scope") || "server";
+        const ownerId = process.env.BOT_OWNER_ID || process.env.OWNER_ID;
+
+        if (scope === "all" && (!ownerId || interaction.user.id !== ownerId)) {
+            return interaction.reply({
+                content:
+                    "❌ Only the configured bot owner (`BOT_OWNER_ID`) can wipe the entire database. Use `/clear_db scope:server` to clear only this server's data.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
+        const row = new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId("clear_db_confirm")
+                .setLabel(scope === "all" ? "Confirm Full DB Wipe" : "Confirm Server Data Wipe")
+                .setStyle(ButtonStyle.Danger),
+            new ButtonBuilder()
+                .setCustomId("clear_db_cancel")
+                .setLabel("Cancel")
+                .setStyle(ButtonStyle.Secondary),
+        );
+
+        const warningText =
+            scope === "all"
+                ? "⚠️ **EXTREME DANGER**: This will permanently drop **ALL collections across ALL servers** in MongoDB. Confirm within 30 seconds to proceed."
+                : `⚠️ **DANGER**: This will permanently delete **all stored bot data for ${interaction.guild.name}**. Confirm within 30 seconds to proceed.`;
+
+        const reply = await interaction.reply({
+            content: warningText,
+            components: [row],
             flags: MessageFlags.Ephemeral,
         });
 
         try {
-            // Create message collector for confirmation
-            const filter = (m) => m.author.id === interaction.user.id;
-            const collector = interaction.channel.createMessageCollector({
-                filter,
-                time: 30000,
-                max: 1,
-            });
+            const confirmation = await reply
+                .awaitMessageComponent({
+                    filter: (i) => i.user.id === interaction.user.id,
+                    time: 30000,
+                })
+                .catch(() => null);
 
-            collector.on("collect", async (message) => {
-                if (message.content === "CONFIRM") {
-                    try {
-                        // Get all collections
-                        const collections = await mongoose.connection.db.collections();
+            if (!confirmation) {
+                await interaction.editReply({
+                    content: "❌ Confirmation timed out. Database wipe cancelled.",
+                    components: [],
+                });
+                return;
+            }
 
-                        // Drop each collection
-                        for (const collection of collections) {
-                            await collection.drop();
-                        }
+            if (confirmation.customId !== "clear_db_confirm") {
+                await confirmation.update({
+                    content: "❌ Database wipe cancelled.",
+                    components: [],
+                });
+                return;
+            }
 
-                        await interaction.editReply("✅ Database has been completely wiped.");
-                    } catch (error) {
-                        handleError("Database clear error:", error);
-                        await interaction.editReply(
-                            "❌ An error occurred while clearing the database.",
-                        );
-                    }
-                } else {
-                    await interaction.editReply("❌ Database wipe cancelled.");
+            await confirmation.deferUpdate();
+
+            const collections = await mongoose.connection.db.collections();
+            const guildId = interaction.guild.id;
+
+            if (scope === "all") {
+                for (const collection of collections) {
+                    await collection.drop();
                 }
-                message.delete().catch((error) => handleError("Failed to delete message:", error));
-            });
-
-            collector.on("end", (collected) => {
-                if (collected.size === 0) {
-                    interaction.editReply({
-                        content: "❌ Command timed out. Database wipe cancelled.",
-                        flags: MessageFlags.Ephemeral,
-                    });
+                invalidateGuildSettings(guildId);
+                invalidateAutoModConfig(guildId);
+                await interaction.editReply({
+                    content: "✅ Entire database has been wiped.",
+                    components: [],
+                });
+            } else {
+                let deletedDocs = 0;
+                for (const collection of collections) {
+                    const result = await collection.deleteMany({ guildId });
+                    deletedDocs += result.deletedCount || 0;
                 }
-            });
+                invalidateGuildSettings(guildId);
+                invalidateAutoModConfig(guildId);
+                await interaction.editReply({
+                    content: `✅ Cleared **${deletedDocs}** database record(s) for **${interaction.guild.name}**.`,
+                    components: [],
+                });
+            }
         } catch (error) {
-            handleError("Command error:", error);
-            await interaction.editReply({
-                content: "❌ An error occurred while executing the command.",
-                flags: MessageFlags.Ephemeral,
-            });
+            await handleError(
+                interaction,
+                error,
+                "DATABASE",
+                "An error occurred while clearing database records.",
+            );
         }
     },
 };

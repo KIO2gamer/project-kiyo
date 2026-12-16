@@ -41,9 +41,9 @@ project-kiyo/
 │   ├── 📁 commands/                 # Discord commands by category (87 total)
 │   ├── 📁 features/                 # Feature-based organization
 │   │   └── 📁 youtube-subscriber-roles/  # YouTube subscriber role feature
-│   ├── 📁 database/                 # MongoDB schemas (18 schemas)
-│   ├── 📁 events/                   # Discord.js event handlers (25 handlers)
-│   └── 📁 utils/                    # Utility functions (16 utilities)
+│   ├── 📁 database/                 # MongoDB schemas (19 schemas)
+│   ├── 📁 events/                   # Discord.js event handlers (26 handlers)
+│   └── 📁 utils/                    # Utility functions (21 utilities)
 ├── 📁 docs/                         # Documentation
 ├── 📁 deployments/                  # External service deployments
 │   └── 📁 netlify-oauth/            # Netlify OAuth2 callback service
@@ -65,8 +65,8 @@ See [📁 Project Structure Documentation](docs/PROJECT_STRUCTURE.md) for detail
 
 ### Developer Resources
 
--   **[Contributing Guide](CONTRIBUTING.md)** - How to contribute to the project
--   **[Troubleshooting Guide](TROUBLESHOOTING.md)** - Solutions for common issues
+-   **[Contributing Guide](docs/CONTRIBUTING.md)** - How to contribute to the project
+-   **[Troubleshooting Guide](docs/TROUBLESHOOTING.md)** - Solutions for common issues
 
 ## Installation
 
@@ -114,11 +114,14 @@ MONGODB_URL=your_mongodb_url
 **Optional (for features):**
 
 ```env
+GUILDID=your_dev_guild_id                   # Leave empty for global multi-server deployment
+BOT_OWNER_ID=your_discord_user_id           # Required for owner-only commands (/reload, /clear_db scope:all)
 GEMINI_API_KEY=your_gemini_api_key
 GOOGLE_API_KEY=your_google_api_key
 WEATHER_API_KEY=your_weather_api_key
 YOUTUBE_API_KEY=your_youtube_api_key
 DISCORD_CLIENT_SECRET=your_oauth2_secret    # For YouTube roles
+DISCORD_REDIRECT_URI=http://localhost:3000/callback
 LOG_LEVEL=INFO
 LOG_TO_FILE=false
 ```
@@ -129,23 +132,26 @@ See `.env.example` for all available options and [Installation & Setup Guide](do
 
 ```
 src/
-├── commands/           # Organized command categories (100 total commands)
-│   ├── Admin_And_Configuration/    # 20 commands
-│   ├── API_Integrations/          # 8 commands
-│   ├── Fun_And_Entertainment/     # 11 commands
-│   ├── Information_And_Search/    # 12 commands
-│   ├── Levels_And_Experience/     # 4 commands
-│   ├── Moderation/                # 19 commands
-│   ├── Music/                     # 10 commands
-│   ├── Role_Management/           # 5 commands
-│   ├── Support_And_Tickets/       # 6 commands
-│   └── Utility/                   # 5 commands
-├── database/          # MongoDB schemas and models (17 schemas)
-├── events/            # Discord event listeners (14 handlers)
-├── features/          # Feature-based organization
+├── app/                # Validated configuration schema (Zod)
+├── commands/           # Organized command categories (87 total commands)
+│   ├── Admin_And_Configuration/    # 15 commands
+│   ├── API_Integrations/           # 8 commands
+│   ├── Fun_And_Entertainment/      # 11 commands
+│   ├── Information_And_Search/     # 12 commands
+│   ├── Levels_And_Experience/      # 5 commands
+│   ├── Moderation/                 # 13 commands
+│   ├── Music/                      # 9 commands
+│   ├── Role_Management/            # 2 commands
+│   ├── Support_And_Tickets/        # 3 commands
+│   └── Utility/                    # 9 commands
+├── database/           # MongoDB schemas and models (19 schemas)
+├── discord/            # Command and event module loaders
+├── events/             # Discord event listeners (26 handlers)
+├── features/           # Feature-based organization
 │   └── youtube-subscriber-roles/  # YouTube subscriber role feature
-├── utils/             # Utility modules and helpers (16 utilities)
-└── index.js           # Main bot entry point
+├── infrastructure/     # Database connection lifecycle
+├── utils/              # Utility modules and helpers (21 utilities)
+└── index.js            # Main bot entry point
 ```
 
 ### Key Dependencies
@@ -167,11 +173,10 @@ src/
 -   **he** - HTML entity encoding/decoding
 -   **ms** - Time string parsing
 
-This codebase has undergone significant cleanup and optimization, with recent enhancements including
+This codebase has undergone significant cleanup and optimization, with recent enhancements including:
 
--   **jsonwebtoken** - JWT authentication
--   **sharp** - Image processing
--   **zod** - Schema validation
+-   **sharp** - Image processing for LaTeX rendering
+-   **zod** - Environment and schema validation
 
 ## Recent Cleanup & Optimization
 

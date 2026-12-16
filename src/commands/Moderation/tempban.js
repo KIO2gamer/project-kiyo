@@ -4,6 +4,9 @@ const moderationLogs = require("./../../database/moderationLogs");
 const ms = require("ms"); // Use ms library to parse duration strings
 const { success, error: errorEmbed, actionColor } = require("../../utils/moderationEmbeds");
 const { handleError } = require("../../utils/errorHandler");
+const { scheduleTempUnban } = require("../../events/tempban_check");
+
+const MAX_TEMPBAN_MS = 365 * 24 * 60 * 60 * 1000; // 1 year max
 
 module.exports = {
     cooldown: 5,
@@ -40,7 +43,7 @@ module.exports = {
 
         if (!(await this.checkTargetUser(interaction, targetUser))) return;
         if (!(await this.checkRolePositions(interaction, targetUser))) return;
-        const durationMs = this.parseDuration(interaction, duration);
+        const durationMs = await this.parseDuration(interaction, duration);
         if (!durationMs) return;
 
         await this.banUser({
@@ -100,14 +103,15 @@ module.exports = {
         return true;
     },
 
-    parseDuration(interaction, duration) {
+    async parseDuration(interaction, duration) {
         const durationMs = ms(duration);
-        if (!durationMs) {
+        if (!durationMs || durationMs < 1000 || durationMs > MAX_TEMPBAN_MS) {
             const embed = errorEmbed(interaction, {
                 title: "Invalid Duration",
-                description: "Invalid duration format. Please use formats like 1h, 1d, etc.",
+                description:
+                    "Invalid duration format or out of range (1s – 365d). Please use formats like 1h, 7d, 30d.",
             });
-            interaction.reply({ embeds: [embed] });
+            await interaction.reply({ embeds: [embed] });
             return null;
         }
         return durationMs;
@@ -115,31 +119,39 @@ module.exports = {
 
     async banUser({ interaction, targetUser, duration, reason, durationMs }) {
         try {
+            if (!targetUser.bannable) {
+                const embed = errorEmbed(interaction, {
+                    title: "Permission Error",
+                    description: "I do not have permission to ban this user.",
+                });
+                await interaction.reply({ embeds: [embed] });
+                return;
+            }
+
+            const expiresAt = new Date(Date.now() + durationMs);
             const logEntry = new moderationLogs({
-                action: "temp_ban",
+                guildId: interaction.guild.id,
+                action: "tempban",
                 moderator: interaction.user.id,
                 user: targetUser.id,
                 reason: reason,
                 duration: durationMs,
+                expiresAt,
+                unbanned: false,
             });
 
+            await targetUser.ban({ reason: reason });
             await logEntry.save();
 
-            await targetUser.ban({ reason: reason });
+            // Persist & schedule unban safely across restarts and >24.8d durations
+            scheduleTempUnban(interaction.client, logEntry);
+
             const embed = success(interaction, {
                 title: "Temporary Ban",
                 description: `<@${targetUser.id}> has been banned for ${duration} for: \`${reason}\``,
                 color: actionColor("ban"),
             });
             await interaction.reply({ embeds: [embed] });
-
-            setTimeout(async () => {
-                try {
-                    await interaction.guild.members.unban(targetUser.id);
-                } catch (error) {
-                    handleError(`Failed to unban ${targetUser.tag}: ${error}`);
-                }
-            }, durationMs);
         } catch (error) {
             handleError("Error banning user:", error);
             const e = errorEmbed(interaction, {

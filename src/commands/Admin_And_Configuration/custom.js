@@ -14,12 +14,23 @@ const Logger = require("../../utils/logger");
 
 const COMMANDS_PER_PAGE = 10;
 
+function escapeRegex(input) {
+    return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function requireManageGuild(interaction) {
+    return Boolean(
+        interaction.inGuild() &&
+            interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild),
+    );
+}
+
 module.exports = {
     cooldown: 10,
     data: new SlashCommandBuilder()
         .setName("custom")
         .setDescription("Manage and use custom commands")
-        .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+        .setDMPermission(false)
         // add
         .addSubcommand((sub) =>
             sub
@@ -129,7 +140,21 @@ module.exports = {
     ],
 
     async execute(interaction) {
+        if (!interaction.inGuild()) {
+            return interaction.reply({
+                content: "❌ Custom commands can only be used inside a server.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         const sub = interaction.options.getSubcommand();
+        if (["add", "delete", "edit"].includes(sub) && !requireManageGuild(interaction)) {
+            return interaction.reply({
+                content: "❌ You need the **Manage Server** permission to manage custom commands.",
+                flags: MessageFlags.Ephemeral,
+            });
+        }
+
         try {
             switch (sub) {
                 case "add":
@@ -164,6 +189,7 @@ module.exports = {
 // --- Subcommand handlers ---
 async function handleAdd(interaction) {
     try {
+        const guildId = interaction.guild.id;
         const name = interaction.options.getString("name");
         const message = interaction.options.getString("message");
         const alias = interaction.options.getString("alias");
@@ -220,6 +246,7 @@ async function handleAdd(interaction) {
         }
 
         const existingCommand = await cc.findOne({
+            guildId,
             $or: [{ name: name.toLowerCase() }, { alias_name: name.toLowerCase() }],
         });
         if (existingCommand) {
@@ -234,6 +261,7 @@ async function handleAdd(interaction) {
 
         if (alias) {
             const existingAlias = await cc.findOne({
+                guildId,
                 $or: [{ name: alias.toLowerCase() }, { alias_name: alias.toLowerCase() }],
             });
             if (existingAlias) {
@@ -248,6 +276,7 @@ async function handleAdd(interaction) {
         }
 
         const customCommand = new cc({
+            guildId,
             name: name.toLowerCase(),
             message,
             ...(alias && { alias_name: alias.toLowerCase() }),
@@ -281,10 +310,11 @@ async function handleAdd(interaction) {
 
 async function handleDelete(interaction) {
     try {
+        const guildId = interaction.guild.id;
         const commandNameOrAlias = interaction.options.getString("name");
-        let cc_record = await cc.findOne({ name: commandNameOrAlias.toLowerCase() });
+        let cc_record = await cc.findOne({ guildId, name: commandNameOrAlias.toLowerCase() });
         if (!cc_record)
-            cc_record = await cc.findOne({ alias_name: commandNameOrAlias.toLowerCase() });
+            cc_record = await cc.findOne({ guildId, alias_name: commandNameOrAlias.toLowerCase() });
 
         if (!cc_record) {
             await interaction.reply({
@@ -330,7 +360,7 @@ async function handleDelete(interaction) {
         }
 
         if (confirmation.customId === "delete_confirm") {
-            await cc.deleteOne({ _id: cc_record._id });
+            await cc.deleteOne({ _id: cc_record._id, guildId });
             await interaction.editReply({
                 content: `Custom command "${command_name}"${alias_name ? ` (alias: ${alias_name})` : ""} deleted successfully!`,
                 components: [],
@@ -345,6 +375,7 @@ async function handleDelete(interaction) {
 
 async function handleEdit(interaction) {
     try {
+        const guildId = interaction.guild.id;
         const name = interaction.options.getString("name");
         const newMessage = interaction.options.getString("new_message");
         const newAlias = interaction.options.getString("new_alias");
@@ -379,8 +410,9 @@ async function handleEdit(interaction) {
             }
         }
 
-        let customCommand = await cc.findOne({ name: name.toLowerCase() });
-        if (!customCommand) customCommand = await cc.findOne({ alias_name: name.toLowerCase() });
+        let customCommand = await cc.findOne({ guildId, name: name.toLowerCase() });
+        if (!customCommand)
+            customCommand = await cc.findOne({ guildId, alias_name: name.toLowerCase() });
         if (!customCommand) {
             await handleError(
                 interaction,
@@ -393,6 +425,7 @@ async function handleEdit(interaction) {
 
         if (newAlias) {
             const existingAlias = await cc.findOne({
+                guildId,
                 $and: [
                     { _id: { $ne: customCommand._id } },
                     {
@@ -494,17 +527,20 @@ async function handleEdit(interaction) {
 async function handleList(interaction) {
     try {
         await interaction.deferReply();
-        const searchTerm = interaction.options.getString("search")?.toLowerCase();
+        const guildId = interaction.guild.id;
+        const searchTerm = interaction.options.getString("search")?.trim();
+        const safeRegex = searchTerm ? escapeRegex(searchTerm) : null;
 
-        const query = searchTerm
+        const query = safeRegex
             ? {
+                  guildId,
                   $or: [
-                      { name: { $regex: searchTerm, $options: "i" } },
-                      { alias_name: { $regex: searchTerm, $options: "i" } },
-                      { message: { $regex: searchTerm, $options: "i" } },
+                      { name: { $regex: safeRegex, $options: "i" } },
+                      { alias_name: { $regex: safeRegex, $options: "i" } },
+                      { message: { $regex: safeRegex, $options: "i" } },
                   ],
               }
-            : {};
+            : { guildId };
 
         const commands = await cc.find(query).sort({ name: 1 });
         if (commands.length === 0) {
@@ -651,6 +687,7 @@ async function handleList(interaction) {
 async function handlePreview(interaction) {
     try {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+        const guildId = interaction.guild.id;
         const commandNameOrAlias = interaction.options.getString("name")?.toLowerCase();
         if (!commandNameOrAlias) {
             await handleError(
@@ -662,8 +699,9 @@ async function handlePreview(interaction) {
             return;
         }
 
-        let customCommand = await cc.findOne({ name: commandNameOrAlias });
-        if (!customCommand) customCommand = await cc.findOne({ alias_name: commandNameOrAlias });
+        let customCommand = await cc.findOne({ guildId, name: commandNameOrAlias });
+        if (!customCommand)
+            customCommand = await cc.findOne({ guildId, alias_name: commandNameOrAlias });
         if (!customCommand) {
             await handleError(
                 interaction,
@@ -726,6 +764,7 @@ async function handlePreview(interaction) {
 
 async function handleRun(interaction) {
     try {
+        const guildId = interaction.guild.id;
         const commandNameOrAlias = interaction.options.getString("name")?.toLowerCase();
         if (!commandNameOrAlias) {
             await handleError(
@@ -737,8 +776,9 @@ async function handleRun(interaction) {
             return;
         }
 
-        let customCommand = await cc.findOne({ name: commandNameOrAlias });
-        if (!customCommand) customCommand = await cc.findOne({ alias_name: commandNameOrAlias });
+        let customCommand = await cc.findOne({ guildId, name: commandNameOrAlias });
+        if (!customCommand)
+            customCommand = await cc.findOne({ guildId, alias_name: commandNameOrAlias });
         if (!customCommand) {
             await handleError(
                 interaction,
@@ -774,7 +814,7 @@ async function handleRun(interaction) {
         try {
             await interaction.reply({
                 content: customCommand.message,
-                allowedMentions: { parse: ["users", "roles"] },
+                allowedMentions: { parse: [] },
             });
         } catch (error) {
             if (error.code === 50006) {

@@ -74,6 +74,7 @@ module.exports = {
             // Create and save warning log
             try {
                 const logEntry = new moderationLogs({
+                    guildId: interaction.guild.id,
                     action: "warn",
                     moderator: interaction.user.id,
                     user: targetUser.id,

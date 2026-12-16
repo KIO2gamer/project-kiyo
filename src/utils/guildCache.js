@@ -30,7 +30,7 @@ setInterval(
         }
     },
     10 * 60 * 1000,
-); // sweep every 10 minutes
+).unref(); // sweep every 10 minutes
 
 /**
  * Returns guild settings from cache, or fetches from DB and caches the result.

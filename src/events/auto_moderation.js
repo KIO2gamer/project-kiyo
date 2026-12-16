@@ -29,7 +29,7 @@ setInterval(() => {
             userJoinHistory.set(guildId, recentJoins);
         }
     }
-}, 60000);
+}, 60000).unref();
 
 module.exports = {
     name: Events.MessageCreate,
@@ -53,14 +53,20 @@ module.exports = {
             // Check if user has admin/mod permissions (bypass auto-mod)
             if (member && member.permissions.has(PermissionFlagsBits.Administrator)) return;
 
-            // Run checks
-            await checkSpam(message, config);
-            await checkMassMention(message, config);
-            await checkLinks(message, config);
-            await checkInvites(message, config);
-            await checkBadWords(message, config);
-            await checkCaps(message, config);
-            await checkEmojiSpam(message, config);
+            // Run checks sequentially and short-circuit once an action is taken on this message
+            const checks = [
+                checkSpam,
+                checkMassMention,
+                checkLinks,
+                checkInvites,
+                checkBadWords,
+                checkCaps,
+                checkEmojiSpam,
+            ];
+            for (const check of checks) {
+                const triggered = await check(message, config);
+                if (triggered) break;
+            }
         } catch (error) {
             Logger.error(`Auto-mod error: ${error.message}`);
             console.error(error);
@@ -70,7 +76,7 @@ module.exports = {
 
 // Spam detection
 async function checkSpam(message, config) {
-    if (!config.spamDetection.enabled) return;
+    if (!config.spamDetection.enabled) return false;
 
     const userId = message.author.id;
     const guildId = message.guild.id;
@@ -111,13 +117,16 @@ async function checkSpam(message, config) {
             config.spamDetection.deleteMessages,
         );
 
-        // Clear messages if action taken
+        // Clear earlier burst messages if action taken (current message is already deleted by takeAction)
         if (config.spamDetection.deleteMessages) {
-            await deleteRecentMessages(message, recentMessages);
+            await deleteRecentMessages(
+                message,
+                recentMessages.filter((msg) => msg.messageId !== message.id),
+            );
         }
 
         userMessageHistory.set(userId, []);
-        return;
+        return true;
     }
 
     // Check duplicate messages
@@ -134,16 +143,22 @@ async function checkSpam(message, config) {
         );
 
         if (config.spamDetection.deleteMessages) {
-            await deleteRecentMessages(message, duplicates);
+            await deleteRecentMessages(
+                message,
+                duplicates.filter((msg) => msg.messageId !== message.id),
+            );
         }
 
         userMessageHistory.set(userId, []);
+        return true;
     }
+
+    return false;
 }
 
 // Mass mention detection
 async function checkMassMention(message, config) {
-    if (!config.massMention.enabled) return;
+    if (!config.massMention.enabled) return false;
 
     const mentionCount = message.mentions.users.size + message.mentions.roles.size;
 
@@ -157,16 +172,39 @@ async function checkMassMention(message, config) {
             config.massMention.timeoutDuration,
             config.massMention.deleteMessages,
         );
-
-        if (config.massMention.deleteMessages) {
-            await message.delete().catch(() => {});
-        }
+        return true;
     }
+
+    return false;
+}
+
+// Normalize a whitelist entry to a bare lowercase hostname
+function normalizeAllowedDomain(entry) {
+    if (!entry || typeof entry !== "string") return "";
+    const trimmed = entry.trim().toLowerCase();
+    if (!trimmed) return "";
+    try {
+        if (trimmed.includes("://")) {
+            return new URL(trimmed).hostname.toLowerCase().replace(/^\.+/, "");
+        }
+    } catch {
+        // Fall through to hostname cleanup
+    }
+    return trimmed.split("/")[0].replace(/^\.+/, "");
+}
+
+function isDomainWhitelisted(hostname, whitelist = []) {
+    const domain = String(hostname || "").toLowerCase();
+    if (!domain) return false;
+    return whitelist.some((entry) => {
+        const allowed = normalizeAllowedDomain(entry);
+        return Boolean(allowed) && (domain === allowed || domain.endsWith(`.${allowed}`));
+    });
 }
 
 // Link filtering
 async function checkLinks(message, config) {
-    if (!config.linkFilter.enabled) return;
+    if (!config.linkFilter.enabled) return false;
 
     const urlRegex = /(https?:\/\/[^\s]+)/gi;
     const urls = message.content.match(urlRegex);
@@ -176,7 +214,7 @@ async function checkLinks(message, config) {
         const hasDisallowedLink = urls.some((url) => {
             try {
                 const domain = new URL(url).hostname;
-                return !config.linkFilter.whitelist.some((allowed) => domain.includes(allowed));
+                return !isDomainWhitelisted(domain, config.linkFilter.whitelist);
             } catch {
                 return true;
             }
@@ -192,17 +230,16 @@ async function checkLinks(message, config) {
                 null,
                 config.linkFilter.deleteMessages,
             );
-
-            if (config.linkFilter.deleteMessages) {
-                await message.delete().catch(() => {});
-            }
+            return true;
         }
     }
+
+    return false;
 }
 
 // Invite link filtering
 async function checkInvites(message, config) {
-    if (!config.inviteFilter.enabled) return;
+    if (!config.inviteFilter.enabled) return false;
 
     const inviteRegex = /(discord\.gg\/|discord\.com\/invite\/|discordapp\.com\/invite\/)[^\s]+/gi;
 
@@ -216,16 +253,15 @@ async function checkInvites(message, config) {
             null,
             config.inviteFilter.deleteMessages,
         );
-
-        if (config.inviteFilter.deleteMessages) {
-            await message.delete().catch(() => {});
-        }
+        return true;
     }
+
+    return false;
 }
 
 // Bad words filter
 async function checkBadWords(message, config) {
-    if (!config.wordFilter.enabled || config.wordFilter.words.length === 0) return;
+    if (!config.wordFilter.enabled || config.wordFilter.words.length === 0) return false;
 
     const content = message.content.toLowerCase();
     const foundWords = config.wordFilter.words.filter((word) =>
@@ -242,22 +278,21 @@ async function checkBadWords(message, config) {
             null,
             config.wordFilter.deleteMessages,
         );
-
-        if (config.wordFilter.deleteMessages) {
-            await message.delete().catch(() => {});
-        }
+        return true;
     }
+
+    return false;
 }
 
 // Caps lock detection
 async function checkCaps(message, config) {
-    if (!config.capsFilter.enabled) return;
+    if (!config.capsFilter.enabled) return false;
 
     const content = message.content;
-    if (content.length < config.capsFilter.minLength) return;
+    if (content.length < config.capsFilter.minLength) return false;
 
     const letters = content.replace(/[^a-zA-Z]/g, "");
-    if (letters.length === 0) return;
+    if (letters.length === 0) return false;
 
     const capsCount = (content.match(/[A-Z]/g) || []).length;
     const capsPercentage = (capsCount / letters.length) * 100;
@@ -272,16 +307,15 @@ async function checkCaps(message, config) {
             null,
             config.capsFilter.deleteMessages,
         );
-
-        if (config.capsFilter.deleteMessages) {
-            await message.delete().catch(() => {});
-        }
+        return true;
     }
+
+    return false;
 }
 
 // Emoji spam detection
 async function checkEmojiSpam(message, config) {
-    if (!config.emojiSpam.enabled) return;
+    if (!config.emojiSpam.enabled) return false;
 
     const emojiRegex =
         /<a?:\w+:\d+>|[\u{1F600}-\u{1F64F}\u{1F300}-\u{1F5FF}\u{1F680}-\u{1F6FF}\u{1F1E0}-\u{1F1FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu;
@@ -297,11 +331,10 @@ async function checkEmojiSpam(message, config) {
             null,
             config.emojiSpam.deleteMessages,
         );
-
-        if (config.emojiSpam.deleteMessages) {
-            await message.delete().catch(() => {});
-        }
+        return true;
     }
+
+    return false;
 }
 
 // Take action against user

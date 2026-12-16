@@ -2,6 +2,7 @@
  * CommandExecutor
  * Middleware for executing commands with permission checks, cooldown handling, and error management
  */
+const { MessageFlags } = require("discord.js");
 const Logger = require("./logger");
 const { handleError } = require("./errorHandler");
 
@@ -22,7 +23,7 @@ class CommandExecutor {
             if (command.enabled === false) {
                 await interaction.reply({
                     content: "❌ This command is currently disabled.",
-                    ephemeral: true,
+                    flags: MessageFlags.Ephemeral,
                 });
                 return false;
             }
@@ -31,7 +32,7 @@ class CommandExecutor {
             if (!(await this.checkPermissions(interaction, command, client))) {
                 await interaction.reply({
                     content: "❌ You don't have permission to use this command.",
-                    ephemeral: true,
+                    flags: MessageFlags.Ephemeral,
                 });
                 return false;
             }
@@ -40,7 +41,7 @@ class CommandExecutor {
             if (command.botPermissions && !this.checkBotPermissions(interaction, command)) {
                 await interaction.reply({
                     content: `❌ I don't have the required permissions: ${command.botPermissions.join(", ")}`,
-                    ephemeral: true,
+                    flags: MessageFlags.Ephemeral,
                 });
                 return false;
             }
@@ -51,7 +52,7 @@ class CommandExecutor {
                 const remaining = Math.ceil(cooldownResult.remainingTime / 1000);
                 await interaction.reply({
                     content: `⏱️ Command on cooldown. Try again in **${remaining}s**.`,
-                    ephemeral: true,
+                    flags: MessageFlags.Ephemeral,
                 });
                 return false;
             }
@@ -87,48 +88,83 @@ class CommandExecutor {
      */
     static async checkPermissions(interaction, command, client) {
         // Skip permission check for bot owner
-        if (interaction.user.id === process.env.BOT_OWNER_ID) {
+        const ownerId = process.env.BOT_OWNER_ID || process.env.OWNER_ID;
+        if (ownerId && interaction.user.id === ownerId) {
             return true;
         }
 
-        // No permission requirements
-        if (!command.permissions && !command.userPermissions) {
-            return true;
-        }
-
-        // Check user permissions
-        if (command.userPermissions && Array.isArray(command.userPermissions)) {
-            if (!interaction.member.permissions.has(command.userPermissions)) {
+        // Check static Discord member permissions declared on the command
+        if (
+            command.userPermissions &&
+            Array.isArray(command.userPermissions) &&
+            command.userPermissions.length > 0
+        ) {
+            if (
+                !interaction.inGuild() ||
+                !interaction.memberPermissions?.has(command.userPermissions)
+            ) {
                 return false;
             }
         }
 
-        // Check role-based permissions from database
+        // Check guild-scoped role/user overrides
+        if (!interaction.inGuild()) {
+            return true;
+        }
+
         try {
-            const CommandPermissions = require("../database/commandPermissions");
-            const permDoc = await CommandPermissions.findOne({
-                commandName: command.data.name,
-            });
+            const guildId = interaction.guild.id;
+            const commandName = command.data.name;
+            const cacheKey = `${guildId}:${commandName}`;
+            let guildPerms = client?.guildCommandPermissions?.get(cacheKey);
 
-            if (permDoc && permDoc.permissions.roles.size > 0) {
-                const userRoles = interaction.member.roles.cache;
-                let hasPermission = false;
-
-                for (const [roleId, allowed] of permDoc.permissions.roles) {
-                    if (userRoles.has(roleId)) {
-                        hasPermission = allowed;
-                        break;
-                    }
-                }
-
-                if (!hasPermission) {
-                    return false;
+            if (!guildPerms && !client?.guildCommandPermissions) {
+                const CommandPermissions = require("../database/commandPermissions");
+                const permDoc = await CommandPermissions.findOne({
+                    guildId,
+                    commandName,
+                });
+                if (permDoc) {
+                    guildPerms = {
+                        roles: new Map(permDoc.permissions?.roles || []),
+                        users: new Map(permDoc.permissions?.users || []),
+                    };
                 }
             }
 
-            // Check user-specific permissions
-            if (permDoc && permDoc.permissions.users.has(interaction.user.id)) {
-                return permDoc.permissions.users.get(interaction.user.id);
+            if (!guildPerms) {
+                return true;
+            }
+
+            // 1. User-specific permission override takes highest precedence
+            if (guildPerms.users && guildPerms.users.has(interaction.user.id)) {
+                return Boolean(guildPerms.users.get(interaction.user.id));
+            }
+
+            // 2. Evaluate role-based allow/deny rules across all of the member's roles
+            if (guildPerms.roles && guildPerms.roles.size > 0) {
+                const userRoles = interaction.member?.roles?.cache;
+                let anyAllowRule = false;
+                let hasAllowedRole = false;
+                let hasDeniedRole = false;
+
+                for (const [roleId, allowed] of guildPerms.roles) {
+                    if (allowed) anyAllowRule = true;
+                    if (userRoles?.has(roleId)) {
+                        if (allowed) {
+                            hasAllowedRole = true;
+                        } else {
+                            hasDeniedRole = true;
+                        }
+                    }
+                }
+
+                if (hasDeniedRole && !hasAllowedRole) {
+                    return false;
+                }
+                if (anyAllowRule && !hasAllowedRole) {
+                    return false;
+                }
             }
         } catch (error) {
             Logger.warn(`Failed to check database permissions: ${error.message}`);
@@ -144,12 +180,20 @@ class CommandExecutor {
      * @returns {boolean}
      */
     static checkBotPermissions(interaction, command) {
-        if (!command.botPermissions || !Array.isArray(command.botPermissions)) {
+        if (
+            !command.botPermissions ||
+            !Array.isArray(command.botPermissions) ||
+            command.botPermissions.length === 0
+        ) {
             return true;
         }
 
-        const botMember = interaction.guild.members.me;
-        return botMember.permissions.has(command.botPermissions);
+        if (!interaction.inGuild()) {
+            return false;
+        }
+
+        const botMember = interaction.guild.members?.me;
+        return Boolean(botMember?.permissions?.has(command.botPermissions));
     }
 
     /**
@@ -160,7 +204,10 @@ class CommandExecutor {
      * @returns {Object} { allowed: boolean, remainingTime: number }
      */
     static checkCooldown(interaction, command, client) {
-        const cooldown = command.cooldown || 3; // Default 3 seconds
+        const cooldown = command.cooldown ?? 3; // Default 3 seconds (0 disables cooldown)
+        if (cooldown <= 0) {
+            return { allowed: true, remainingTime: 0 };
+        }
         const now = Date.now();
         const cooldownKey = `${command.data.name}-${interaction.user.id}`;
 

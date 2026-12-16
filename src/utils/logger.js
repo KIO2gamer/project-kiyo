@@ -3,16 +3,14 @@ const moment = require("moment");
 const fs = require("fs");
 const path = require("path");
 
-// Use dynamic imports for ESM modules
-let boxenCache = null;
-let figuresCache = null;
-
-// Default symbols to use until figures loads
+// Built-in terminal symbols
 const defaultSymbols = {
     info: "ℹ",
     error: "✖",
+    warn: "⚠",
     warning: "⚠",
     success: "✓",
+    debug: "•",
     bullet: "•",
 };
 
@@ -69,14 +67,18 @@ class Logger {
     static LOG_LEVELS = {
         ERROR: 0,
         WARN: 1,
+        WARNING: 1,
+        SUCCESS: 2,
         INFO: 2,
         DEBUG: 3,
     };
 
-    static currentLogLevel = Logger.LOG_LEVELS[process.env.LOG_LEVEL] || Logger.LOG_LEVELS.INFO;
+    static currentLogLevel =
+        Logger.LOG_LEVELS[String(process.env.LOG_LEVEL || "INFO").toUpperCase()] ??
+        Logger.LOG_LEVELS.INFO;
 
     static getSymbols() {
-        return figuresCache || defaultSymbols;
+        return defaultSymbols;
     }
 
     static setDiscordClient(client, channelId = null) {
@@ -91,8 +93,14 @@ class Logger {
     }
 
     static shouldLog(level) {
-        const levelValue = this.LOG_LEVELS[level.toUpperCase()] || this.LOG_LEVELS.INFO;
-        return levelValue <= this.currentLogLevel;
+        const levelKey = String(level || "INFO").toUpperCase();
+        const levelValue = this.LOG_LEVELS[levelKey] ?? this.LOG_LEVELS.INFO;
+        const envKey = process.env.LOG_LEVEL ? String(process.env.LOG_LEVEL).toUpperCase() : null;
+        const activeThreshold =
+            envKey && this.LOG_LEVELS[envKey] !== undefined
+                ? this.LOG_LEVELS[envKey]
+                : this.currentLogLevel;
+        return levelValue <= activeThreshold;
     }
 
     static async writeToFile(logEntry) {
@@ -100,14 +108,12 @@ class Logger {
 
         try {
             const logDir = process.env.LOG_FOLDER || "logs";
-            if (!fs.existsSync(logDir)) {
-                fs.mkdirSync(logDir, { recursive: true });
-            }
+            await fs.promises.mkdir(logDir, { recursive: true });
 
             const logFile = path.join(logDir, `${moment().format("YYYY-MM-DD")}.log`);
             const logLine = `${logEntry.timestamp} [${logEntry.level}] [${logEntry.module}] ${logEntry.message}\n`;
 
-            fs.appendFileSync(logFile, logLine);
+            await fs.promises.appendFile(logFile, logLine, "utf8");
         } catch (error) {
             console.error("Failed to write to log file:", error.message);
         }
@@ -116,32 +122,36 @@ class Logger {
     static async sendToDiscord(logEntry) {
         if (!discordClient || !logChannelId || !discordClient.isReady()) return;
 
+        // Only send important logs to Discord (ERROR, WARN, and specific modules)
         try {
             const channel = await discordClient.channels.fetch(logChannelId);
             if (!channel || !channel.isTextBased()) return;
 
-            // Only send important logs to Discord (ERROR, WARN, and specific modules)
-            const importantModules = ["ERROR", "WARN", "SECURITY", "DATABASE", "DEPLOY"];
+            const moduleName = String(logEntry.module || "INFO");
+            const levelName = String(logEntry.level || "INFO");
+            const messageText = String(logEntry.message ?? "");
+
+            const importantModules = ["ERROR", "WARN", "WARNING", "SECURITY", "DATABASE", "DEPLOY"];
             if (
-                !importantModules.includes(logEntry.module.toUpperCase()) &&
-                !importantModules.includes(logEntry.level.toUpperCase())
+                !importantModules.includes(moduleName.toUpperCase()) &&
+                !importantModules.includes(levelName.toUpperCase())
             ) {
                 return;
             }
 
             const embed = {
                 color:
-                    this.DISCORD_COLORS[logEntry.module.toUpperCase()] ||
-                    this.DISCORD_COLORS[logEntry.level.toUpperCase()] ||
+                    this.DISCORD_COLORS[moduleName.toUpperCase()] ||
+                    this.DISCORD_COLORS[levelName.toUpperCase()] ||
                     this.DISCORD_COLORS.INFO,
-                title: `${this.getDiscordEmoji(logEntry.level)} ${logEntry.module}`,
+                title: `${this.getDiscordEmoji(levelName)} ${moduleName}`,
                 description:
-                    logEntry.message.length > 2000
-                        ? logEntry.message.substring(0, 1997) + "..."
-                        : logEntry.message,
+                    messageText.length > 2000
+                        ? messageText.substring(0, 1997) + "..."
+                        : messageText,
                 timestamp: new Date().toISOString(),
                 footer: {
-                    text: `Level: ${logEntry.level.toUpperCase()}`,
+                    text: `Level: ${levelName.toUpperCase()}`,
                 },
             };
 
@@ -189,7 +199,9 @@ class Logger {
                       : "blue";
 
         const symbolStr = chalk[levelColor](symbol);
-        const formattedMessage = typeof message === "object" ? formatLogObject(message) : message;
+        const formattedMessage = String(
+            typeof message === "object" ? formatLogObject(message) : (message ?? ""),
+        );
 
         // Console output
         console.log(`${timestampColored} ${symbolStr} ${moduleStr} ${formattedMessage}`);
@@ -197,9 +209,9 @@ class Logger {
         // Create log entry for other outputs
         const logEntry = {
             timestamp,
-            module,
+            module: moduleString,
             message: formattedMessage,
-            level: level.toUpperCase(),
+            level: String(level || "info").toUpperCase(),
             raw: message,
         };
 
@@ -210,12 +222,30 @@ class Logger {
         await this.sendToDiscord(logEntry);
     }
 
-    static async error(message, module = "ERROR") {
-        await this.log(module, message, "error");
+    static async error(message, moduleOrError = "ERROR") {
+        if (
+            moduleOrError instanceof Error ||
+            (typeof moduleOrError === "object" && moduleOrError !== null)
+        ) {
+            const prefix = typeof message === "object" ? formatLogObject(message) : String(message);
+            const detail = formatLogObject(moduleOrError);
+            await this.log("ERROR", `${prefix} ${detail}`.trim(), "error");
+            return;
+        }
+        await this.log(String(moduleOrError || "ERROR"), message, "error");
     }
 
-    static async warn(message, module = "WARN") {
-        await this.log(module, message, "warning");
+    static async warn(message, moduleOrError = "WARN") {
+        if (
+            moduleOrError instanceof Error ||
+            (typeof moduleOrError === "object" && moduleOrError !== null)
+        ) {
+            const prefix = typeof message === "object" ? formatLogObject(message) : String(message);
+            const detail = formatLogObject(moduleOrError);
+            await this.log("WARN", `${prefix} ${detail}`.trim(), "warning");
+            return;
+        }
+        await this.log(String(moduleOrError || "WARN"), message, "warning");
     }
 
     static async success(message, module = "SUCCESS") {
@@ -281,29 +311,14 @@ class Logger {
     }
 
     static startupBox(message) {
-        // Use a fallback if boxen isn't available yet
-        if (!boxenCache) {
-            // Create our own box while boxen loads
-            const boxWidth = message.length + 4;
-            const horizontalLine = chalk.cyan("━".repeat(boxWidth));
+        const boxWidth = message.length + 4;
+        const horizontalLine = chalk.cyan("━".repeat(boxWidth));
 
-            console.log("");
-            console.log(horizontalLine);
-            console.log(chalk.cyan("┃") + " " + chalk.bold(message) + " " + chalk.cyan("┃"));
-            console.log(horizontalLine);
-            console.log("");
-            return;
-        }
-
-        console.log(
-            boxenCache(chalk.bold(message), {
-                padding: 1,
-                margin: 1,
-                borderStyle: "round",
-                borderColor: "cyan",
-                backgroundColor: "#222",
-            }),
-        );
+        console.log("");
+        console.log(horizontalLine);
+        console.log(chalk.cyan("┃") + " " + chalk.bold(message) + " " + chalk.cyan("┃"));
+        console.log(horizontalLine);
+        console.log("");
     }
 
     static table(data, title = null) {
@@ -325,17 +340,5 @@ class Logger {
         console.log(chalk.cyan("━".repeat(40)));
     }
 }
-
-// Preload ESM modules
-Promise.all([
-    import("boxen").then((module) => {
-        boxenCache = module.default;
-    }),
-    import("figures").then((module) => {
-        figuresCache = module.default;
-    }),
-]).catch(() => {
-    console.log("Note: Using fallback styles (some modules couldn't be loaded)");
-});
 
 module.exports = Logger;

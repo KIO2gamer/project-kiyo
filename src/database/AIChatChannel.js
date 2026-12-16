@@ -24,10 +24,9 @@ const aiChatChannelSchema = new mongoose.Schema({
     },
 });
 
-// Update the updatedAt field on save
-aiChatChannelSchema.pre("save", function (next) {
+// Update the updatedAt field on save (Mongoose 9 compatible)
+aiChatChannelSchema.pre("save", function () {
     this.updatedAt = Date.now();
-    next();
 });
 
 module.exports = mongoose.model("AIChatChannel", aiChatChannelSchema);
